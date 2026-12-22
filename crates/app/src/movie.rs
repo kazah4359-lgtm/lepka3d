@@ -1,5 +1,6 @@
 //! Clips. Every frame is a few moments put together, see `film` in the core.
 
+use crate::gpu::card::Card;
 use crate::{Done, Opened, Opts, camera, out_path, save};
 use lepka_core::film::{self, Moment};
 use lepka_core::render::{Picture, Stage, cells_for};
@@ -81,18 +82,81 @@ impl<'a> Plan<'a> {
     }
 }
 
+/// Rays through every edge.
+const RAYS: u32 = 4;
+
+/// A frame, ready to be drawn.
+pub type Ready = Vec<(Stage, Camera)>;
+
+pub fn ready(p: &Plan, i: u32, live: bool) -> Result<Ready, String> {
+    let worlds = p.moments(i)?;
+    let cells = cells_for(&worlds[0], live || (worlds.len() > 1 && p.o.fine.is_none()));
+    Stage::moments(worlds, cells)
+        .into_iter()
+        .map(|s| {
+            let cam = p.camera(&s)?;
+            Ok((s, cam))
+        })
+        .collect()
+}
+
 /// A frame drawn by the processor.
 pub fn by_processor(p: &Plan, i: u32) -> Result<Picture, String> {
-    let worlds = p.moments(i)?;
-    let live = worlds.len() > 1 && p.o.fine.is_none();
-    let cells = cells_for(&worlds[0], live);
-    let stages = Stage::moments(worlds, cells);
-    let moments = stages.iter().map(|s| Ok(Moment { stage: s, cam: p.camera(s)? })).collect::<Result<Vec<_>, String>>()?;
+    let ready = ready(p, i, false)?;
+    let moments: Vec<Moment> = ready.iter().map(|(stage, cam)| Moment { stage, cam: *cam }).collect();
     let (w, h) = p.size;
     Ok(match p.o.fine {
         Some(rays) => film::fine(&moments, w, h, rays, i + 1),
-        None => film::frame(&moments, w, h, 4, i + 1),
+        None => film::frame(&moments, w, h, RAYS, i + 1),
     })
+}
+
+/// Frames drawn by the graphics card. While it draws some, the processor's cores
+/// prepare the next ones.
+pub fn by_card(p: &Plan, card: &mut Card, frames: std::ops::Range<u32>, mut take: impl FnMut(u32, Vec<[u8; 3]>) -> Done) -> Done {
+    use rayon::prelude::*;
+    let group = (rayon::current_num_threads() as u32).clamp(2, 8);
+    let (send, get) = std::sync::mpsc::sync_channel::<Vec<(u32, Result<Ready, String>)>>(1);
+    std::thread::scope(|s| {
+        let all = frames.clone();
+        s.spawn(move || {
+            let mut at = all.start;
+            while at < all.end {
+                let end = (at + group).min(all.end);
+                let list = (at..end).into_par_iter().map(|i| (i, ready(p, i, true))).collect();
+                if send.send(list).is_err() {
+                    return;
+                }
+                at = end;
+            }
+        });
+        let mut done = frames.start;
+        for list in get {
+            for (i, r) in list {
+                if let Some(rgb) = card.draw(&r?, p.size, RAYS, i + 1) {
+                    take(done, rgb)?;
+                    done += 1;
+                }
+            }
+        }
+        while let Some(rgb) = card.take() {
+            take(done, rgb)?;
+            done += 1;
+        }
+        Ok(())
+    })
+}
+
+/// The card to draw with: a real one if there is one, unless the person chose.
+pub fn pick_card(o: &Opts) -> Result<Option<Card>, String> {
+    if o.fine.is_some() || o.card == Some(false) {
+        return Ok(None);
+    }
+    match Card::open() {
+        Ok(c) if c.real || o.card == Some(true) => Ok(Some(c)),
+        Err(e) if o.card == Some(true) => Err(e),
+        _ => Ok(None),
+    }
 }
 
 /// Where finished frames go.
@@ -123,13 +187,21 @@ pub fn movie(s: &Opened, o: &Opts) -> Done {
             Sink::Video(c) => c.stdin.as_mut().unwrap().write_all(rgb.as_flattened()).map_err(|e| format!("ffmpeg: {e}"))?,
             Sink::Animated(all) => all.push(rgb),
         }
-        if i == 0 || (i + 1) % 10 == 0 || i + 1 == p.frames {
+        if i % 10 == 9 || i == 0 || i + 1 == p.frames {
             eprint!("\r{}", tr!("кадр {} из {}, {:.0} с ", "frame {} of {}, {:.0} s ", i + 1, p.frames, start.elapsed().as_secs_f32()));
         }
         Ok(())
     };
-    for i in 0..p.frames {
-        take(i, by_processor(&p, i)?.rgb)?;
+    match pick_card(o)? {
+        Some(mut card) => {
+            eprintln!("{}", tr!("Рисует видеокарта: {}", "Drawn by the graphics card: {}", card.name));
+            by_card(&p, &mut card, 0..p.frames, &mut take)?;
+        }
+        None => {
+            for i in 0..p.frames {
+                take(i, by_processor(&p, i)?.rgb)?;
+            }
+        }
     }
     eprintln!();
     match sink {

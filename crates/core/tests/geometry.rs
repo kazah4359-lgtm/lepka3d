@@ -3,12 +3,13 @@
 use glam::Vec3;
 use lepka_core::field::{Body, FAR, Field};
 use lepka_core::mesh::mesh;
+use lepka_core::Scene;
 use lepka_core::world::World;
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
 fn world_at(src: &str, t: f64) -> World {
-    let run = || lepka_core::Scene::parse(src)?.at(t, &HashMap::new());
+    let run = || Scene::parse(src)?.at(t, &HashMap::new());
     run().unwrap_or_else(|d| panic!("{}", d.show("test", src)))
 }
 
@@ -80,6 +81,32 @@ fn pruning_changes_nothing() {
             if cell.empty != 0 {
                 let c = b.grid.center(b.grid.cell_of(p));
                 assert!(whole.abs() >= cell.bound - p.distance(c) - 1e-4, "{src}\nat {p}: {whole}, promised {}", cell.bound - p.distance(c));
+            }
+        }
+    }
+}
+
+/// A grid shared by the moments of a frame holds for each of them.
+#[test]
+fn shared_grid_holds() {
+    let src = "clay(0.2) { ball(0.5) at (0.4 * t, 0, 0) limb((0, 0, 0), (1, 1 + 0.3 * t, 0), 0.2, 0.1) turn (0, 0, 40 * t) cut ball(0.2 + 0.05 * t) at (0, 0.3 - 0.1 * t, 0.3) }
+        group shell 0.1 at (2, 0.2 * t, 0) { ball(0.6) } ball(0.4) bump (0.05, 5) at (-2, -0.2 * t, 0) box(9, 0.1, 9) at (0, -2, 0)";
+    let scene = Scene::parse(src).unwrap();
+    let worlds = (0..5).map(|k| scene.at(k as f64 * 0.02, &HashMap::new()).unwrap()).collect();
+    let stages = lepka_core::render::Stage::moments(worlds, 32);
+    assert!(std::sync::Arc::ptr_eq(&stages[0].body.grid, &stages[4].body.grid), "the moments do not share a grid");
+    for s in &stages {
+        let b = &s.body;
+        let mut dice = Dice(5);
+        for _ in 0..20_000 {
+            let p = dice.point(b.grid.min, b.grid.max());
+            let whole = b.field.dist(&b.field.code, p);
+            let cell = b.grid.at(p);
+            let short = b.field.dist(b.grid.program(cell), p);
+            assert!((whole - short).abs() < 2e-5 * (1.0 + whole.abs()), "at {p}: {whole} and {short}");
+            if cell.empty != 0 {
+                let c = b.grid.center(b.grid.cell_of(p));
+                assert!(whole.abs() >= cell.bound - p.distance(c) - 1e-4, "at {p}: {whole}, promised {}", cell.bound - p.distance(c));
             }
         }
     }

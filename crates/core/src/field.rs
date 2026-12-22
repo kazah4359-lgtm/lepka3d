@@ -254,6 +254,11 @@ impl Field {
         for v in &mut s.prims {
             *v *= 1.05;
         }
+        // where most things rush about, boxes that hold for all moments hold too much
+        let cell = self.bounds.map_or(1.0, |b| b.size().max_element()) / 64.0;
+        if s.prims.iter().map(|v| (v / cell).min(4.0)).sum::<f32>() > s.prims.len() as f32 * 0.35 {
+            return false;
+        }
         self.slack = Some(s);
         true
     }
@@ -427,18 +432,18 @@ impl Field {
     }
 
     /// Shorten `code` for the ball at `c` with radius `r`: inside it the new
-    /// program gives the same distance. Returns the distance at the centre and
-    /// how much it can differ from that inside the ball.
+    /// program gives the same distance. Returns between what values that distance
+    /// stays inside the ball.
     pub fn prune(&self, code: &[u32], c: Vec3, r: f32, out: &mut Vec<u32>) -> (f32, f32) {
         #[derive(Clone, Copy)]
         struct S {
-            v: f32,
-            r: f32,
+            lo: f32,
+            hi: f32,
             start: usize,
         }
         let slack = self.slack.as_ref();
         let base = out.len();
-        let mut st: [S; STACK] = [S { v: FAR, r: 0.0, start: base }; STACK];
+        let mut st: [S; STACK] = [S { lo: FAR, hi: FAR, start: base }; STACK];
         let mut n = 0;
         let mut ps = [(Vec3::ZERO, 0.0f32, 0usize); WARPS];
         let mut np = 0;
@@ -447,8 +452,9 @@ impl Field {
             let i = (ins & INDEX) as usize;
             match ins >> SHIFT {
                 I_PRIM => {
-                    let more = slack.map_or(0.0, |s| s.prims[i]);
-                    st[n] = S { v: self.prim(&self.prims[i], p), r: pr + more, start: out.len() };
+                    let v = self.prim(&self.prims[i], p);
+                    let r = pr + slack.map_or(0.0, |s| s.prims[i]);
+                    st[n] = S { lo: v - r, hi: v + r, start: out.len() };
                     n += 1;
                     out.push(ins);
                 }
@@ -457,36 +463,40 @@ impl Field {
                     let [k, more] = slack.map_or([j.k, 0.0], |s| s.joins[i]);
                     n -= 1;
                     let (a, b) = (st[n - 1], st[n]);
-                    let (alo, ahi, blo, bhi) = (a.v - a.r, a.v + a.r, b.v - b.r, b.v + b.r);
                     let drop_b = match j.op {
-                        ADD => blo >= ahi + k,
-                        CUT => alo >= -blo + k,
-                        KEEP => alo >= bhi + k,
-                        _ => blo > k * 0.5,
+                        ADD => b.lo >= a.hi + k,
+                        CUT => a.lo >= -b.lo + k,
+                        KEEP => a.lo >= b.hi + k,
+                        _ => b.lo > k * 0.5,
                     };
                     if drop_b {
                         out.truncate(b.start);
                         continue;
                     }
-                    if j.op == ADD && alo >= bhi + k {
+                    if j.op == ADD && a.lo >= b.hi + k {
                         out.drain(a.start..b.start);
                         st[n - 1] = S { start: a.start, ..b };
                         continue;
                     }
+                    // every joint grows with its first shape; cutting shrinks with the second
                     j.k = k;
-                    st[n - 1] = S { v: join(&j, a.v, b.v), r: a.r.max(b.r) + more * 0.25, start: a.start };
+                    let (blo, bhi) = if j.op == CUT { (b.hi, b.lo) } else { (b.lo, b.hi) };
+                    let more = more * 0.25;
+                    st[n - 1] = S { lo: join(&j, a.lo, blo) - more, hi: join(&j, a.hi, bhi) + more, start: a.start };
                     out.push(ins);
                 }
                 I_POST => {
                     let q = &self.posts[i];
                     let s = &mut st[n - 1];
-                    s.v = post(q, s.v, p);
-                    let more = slack.map_or(0.0, |s| s.posts[i]);
+                    let mut more = slack.map_or(0.0, |s| s.posts[i]);
+                    let (lo, hi) = (post(q, s.lo, p), post(q, s.hi, p));
                     if q.kind == BUMP {
-                        s.r = (s.r + more + (2.0 * q.a.abs()).min((q.lip - 1.0) * pr)) / q.lip;
-                    } else {
-                        s.r += more;
+                        more = (more + (2.0 * q.a.abs()).min((q.lip - 1.0) * pr)) / q.lip;
                     }
+                    // the middle of a hollow shape's wall is its deepest place
+                    let wall = q.kind == SHELL && s.lo <= -q.a * 0.5 && s.hi >= -q.a * 0.5;
+                    let deep = if wall { -q.a * 0.5 } else { lo.min(hi) };
+                    (s.lo, s.hi) = (deep - more, lo.max(hi) + more);
                     out.push(ins);
                 }
                 I_WARP => {
@@ -506,14 +516,14 @@ impl Field {
                     let (q, qr, start) = ps[np];
                     (p, pr) = (q, qr);
                     let s = &mut st[n - 1];
-                    s.v = unwarp(w, s.v, p);
-                    s.r = (s.r * w.scale / w.lip).max(pr);
-                    s.start = start;
+                    let v = unwarp(w, (s.lo + s.hi) * 0.5, p);
+                    let r = ((s.hi - s.lo) * 0.5 * w.scale / w.lip).max(pr);
+                    *s = S { lo: v - r, hi: v + r, start };
                     out.push(ins);
                 }
             }
         }
-        if n == 0 { (FAR, 0.0) } else { (st[0].v, st[0].r) }
+        if n == 0 { (FAR, FAR) } else { (st[0].lo, st[0].hi) }
     }
 }
 
@@ -958,13 +968,13 @@ impl Grid {
     fn fill(&self, f: &Field, at: [u32; 3], size: u32, code: &[u32], cells: &mut Vec<(u32, Cell)>, all: &mut Vec<u32>) {
         let (c, r) = grid_ball(self.min, self.cell, at, size);
         let start = all.len();
-        let (v, spread) = f.prune(code, c, r, all);
-        let empty = v.abs() > spread;
+        let (lo, hi) = f.prune(code, c, r, all);
+        let empty = lo > 0.0 || hi < 0.0;
         let len = (all.len() - start) as u32;
         // empty blocks are cut further while their program is long: soft shadows ask there too
         if size == 1 || (empty && len <= LONG) {
             // as if the field had slope one: v at the centre, less with every step away
-            let v = v.abs() - (spread - r).max(0.0);
+            let v = r.min((hi - lo) * 0.5) + if lo > 0.0 { lo } else { -hi };
             for z in at[2]..at[2] + size {
                 for y in at[1]..at[1] + size {
                     for x in at[0]..at[0] + size {

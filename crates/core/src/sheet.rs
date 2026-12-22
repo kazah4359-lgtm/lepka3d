@@ -285,7 +285,7 @@ pub fn look(s: &Sheet, images: &[&Image], x: f32, y: f32, far: f32) -> Film {
                 let m = (band(d, w) + 0.5 * band(d + 2.4 * w, w * 0.4)) * ((bright - 0.2) / 0.45).clamp(0.1, 1.0) * s.shine[2];
                 c += (Vec4::splat(c.w) - c) * m.min(1.0);
             }
-            c = c * Vec4::new(color.x * s.p, color.y * s.p, color.z * s.p, 1.0);
+            c *= Vec4::new(color.x * s.p, color.y * s.p, color.z * s.p, 1.0);
             c = c.min(Vec4::splat(c.w)) * cover;
             Film { c, light: s.glow }
         }
@@ -386,8 +386,8 @@ fn cubic(img: &Image, l: &Level, x: f32, y: f32) -> Vec4 {
     let (ix, iy) = (x.floor(), y.floor());
     let (fx, fy) = (x - ix, y - iy);
     let (ix, iy) = (ix as i32, iy as i32);
-    const NEAR: f32 = 0.004;
-    if (fx < NEAR || fx > 1.0 - NEAR) && (fy < NEAR || fy > 1.0 - NEAR) {
+    let whole = |f: f32| !(0.004..=0.996).contains(&f);
+    if whole(fx) && whole(fy) {
         return dot(img, l, ix + i32::from(fx > 0.5), iy + i32::from(fy > 0.5));
     }
     let (wx, wy) = (weights(fx), weights(fy));

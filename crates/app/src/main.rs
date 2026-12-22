@@ -1,5 +1,7 @@
 //! `lepka`: the command line. Everything an agent needs works without a screen.
 
+mod bench;
+mod gpu;
 mod movie;
 mod window;
 
@@ -47,6 +49,7 @@ fn help() -> String {
   lepka movie кот.lepka            ролик: .mp4 (нужен ffmpeg) или .png с движением
   lepka mesh кот.lepka -o кот.glb  сетка: .glb, .obj или .stl
   lepka check кот.lepka            только ошибки и замечания
+  lepka bench                      замерить, как быстро этот компьютер делает ролики
   lepka guide                      весь язык сцен
 
   -o файл          куда записать
@@ -57,6 +60,7 @@ fn help() -> String {
   --focus голова   показать крупно одну часть (для look: стороны только её)
   --set рост=1.2   повернуть ручку
   --sharp          ролик без размытия того, что движется
+  --cpu, --card    рисовать процессором или видеокартой (сам берёт карту, если она есть)
   --detail 256     для сетки: сколько шагов по самой длинной стороне
   --mm 10          для .stl: сколько миллиметров в единице
 ",
@@ -69,6 +73,7 @@ fn help() -> String {
   lepka movie cat.lepka            a clip: .mp4 (needs ffmpeg) or an animated .png
   lepka mesh cat.lepka -o cat.glb  a mesh: .glb, .obj or .stl
   lepka check cat.lepka            only mistakes and remarks
+  lepka bench                      measure how fast this computer makes clips
   lepka guide                      the whole scene language
 
   -o file          where to write
@@ -79,13 +84,14 @@ fn help() -> String {
   --focus head     show one part up close (with look: the sides of it alone)
   --set height=1.2 turn a knob
   --sharp          a clip without motion blur
+  --cpu, --card    draw with the processor or the graphics card (takes a real card by itself)
   --detail 256     for a mesh: steps along the longest side
   --mm 10          for .stl: millimetres in one unit
 "
     )
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Opts {
     pub files: Vec<String>,
     pub out: Option<PathBuf>,
@@ -100,6 +106,8 @@ pub struct Opts {
     pub fps: Option<f64>,
     /// Blur what moves, in clips.
     pub blur: bool,
+    /// Draw with the graphics card or without it; by default with a real one.
+    pub card: Option<bool>,
 }
 
 fn options(args: &[String]) -> Result<Opts, String> {
@@ -112,8 +120,13 @@ fn options(args: &[String]) -> Result<Opts, String> {
             o.files.push(a.into());
             continue;
         }
-        if a == "--sharp" {
-            o.blur = false;
+        match a {
+            "--sharp" => o.blur = false,
+            "--card" => o.card = Some(true),
+            "--cpu" => o.card = Some(false),
+            _ => {}
+        }
+        if matches!(a, "--sharp" | "--card" | "--cpu") {
             continue;
         }
         if a == "--fine" {
@@ -199,6 +212,7 @@ fn run() -> Done {
             _ => return Err(tr!("какой файл? например: lepka view кот.lepka", "which file? for example: lepka view cat.lepka")),
         },
         "shot" => shot(&rest()?)?,
+        "bench" => bench::bench(&rest()?)?,
         "movie" => movie::movie(&open(&rest()?)?, &rest()?)?,
         "mesh" => mesh(&rest()?)?,
         _ => return Err(tr!("нет такой команды: {}\n\n{}", "no such command: {}\n\n{}", cmd, help())),

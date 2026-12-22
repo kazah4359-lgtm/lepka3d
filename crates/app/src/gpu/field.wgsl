@@ -26,8 +26,8 @@ struct View {
     right: vec4f,        // w: picture width
     up: vec4f,           // w: picture height
     ahead: vec4f,        // w: number of lamps
-    sky_top: vec4f,
-    sky_bottom: vec4f,
+    sky_top: vec4f,      // w: where in the dot the ray goes, across
+    sky_bottom: vec4f,   // w: and down
     sun_dir: vec4f,      // w: softness
     sun_light: vec4f,
     ground: vec4f,       // w: roughness
@@ -172,26 +172,6 @@ fn join_weight(j: Join, a: f32, b: f32) -> f32 {
             return x * x * (3.0 - 2.0 * x);
         }
     }
-}
-
-fn lattice(c: vec3i) -> f32 {
-    let u = bitcast<vec3u>(c);
-    var h = (u.x * 0x8da6b343u) ^ (u.y * 0xd8163841u) ^ (u.z * 0xcb1ab31fu);
-    h = (h ^ (h >> 13u)) * 0x5bd1e995u;
-    h = h ^ (h >> 15u);
-    return f32(h >> 8u) / 8388608.0 - 1.0;
-}
-
-fn noise1(p: vec3f) -> f32 {
-    let i = vec3i(floor(p));
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let e = vec2i(0, 1);
-    let a = mix(lattice(i + e.xxx), lattice(i + e.yxx), u.x);
-    let b = mix(lattice(i + e.xyx), lattice(i + e.yyx), u.x);
-    let c = mix(lattice(i + e.xxy), lattice(i + e.yxy), u.x);
-    let d = mix(lattice(i + e.xyy), lattice(i + e.yyy), u.x);
-    return mix(mix(a, b, u.y), mix(c, d, u.y), u.z);
 }
 
 fn post(i: u32, d: f32, w: vec3f) -> f32 {
@@ -458,7 +438,14 @@ fn tone(light: vec3f) -> vec3f {
     return select(high, low, c <= vec3f(0.0031308));
 }
 
-fn look_along(d: vec3f) -> vec3f {
+struct Seen {
+    color: vec3f,
+    // light for the halo, and how far away the surface is
+    glow: vec3f,
+    depth: f32,
+}
+
+fn look_along(d: vec3f) -> Seen {
     let o = view.origin.xyz;
     let cone = view.origin.w;
     var far = 1e30;
@@ -494,14 +481,16 @@ fn look_along(d: vec3f) -> vec3f {
         let x = clamp((r - 1.5) / 7.0, 0.0, 1.0);
         haze = x * x * (3.0 - 2.0 * x);
     } else {
-        return sky(d);
+        return Seen(sky(d), vec3f(0.0), 1e30);
     }
+    let depth = dot(p - o, view.ahead.xyz);
     let back = sky(normalize(vec3f(d.x, 0.0, d.z)));
-    if haze >= 1.0 { return back; }
+    if haze >= 1.0 { return Seen(back, vec3f(0.0), depth); }
     let out = mix(shade(d, p, n, color, look), back, haze);
     // what is taken in hand gets a warm edge
     let edge = pow(1.0 - max(dot(n, -d), 0.0), 2.5);
-    return mix(out, vec3f(1.0, 0.45, 0.05), picked * (0.12 + 0.88 * edge));
+    let shown = mix(out, vec3f(1.0, 0.45, 0.05), picked * (0.12 + 0.88 * edge));
+    return Seen(shown, color * look.z * (1.0 - haze), depth);
 }
 
 @vertex
@@ -509,16 +498,23 @@ fn corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
 }
 
+struct Out {
+    @location(0) paint: vec4f,
+    @location(1) light: vec4f,
+    @location(2) depth: f32,
+}
+
 @fragment
-fn dot_(@builtin(position) at: vec4f) -> @location(0) vec4f {
+fn dot_(@builtin(position) at: vec4f) -> Out {
     // Touch every buffer once, up front. Mesa's software driver (llvmpipe 25.2)
     // otherwise crashes in loops that no dot of a group enters. It costs nothing,
     // and the value it compares with never comes up.
     let all = prims[0].kind ^ joins[0].op ^ posts[0].kind ^ bitcast<u32>(warps[0].lip)
         ^ bitcast<u32>(mats[0].rough) ^ bitcast<u32>(outline[0].x) ^ cells[0].len ^ code[0];
-    if all == 0x7b3c91e5u { return vec4f(0.0); }
-    let x = (at.x - view.right.w * 0.5) * view.origin.w;
-    let y = (at.y - view.up.w * 0.5) * view.origin.w;
+    if all == 0x7b3c91e5u { return Out(vec4f(0.0), vec4f(0.0), 0.0); }
+    let x = (at.x - 0.5 + view.sky_top.w - view.right.w * 0.5) * view.origin.w;
+    let y = (at.y - 0.5 + view.sky_bottom.w - view.up.w * 0.5) * view.origin.w;
     let d = normalize(view.ahead.xyz + view.right.xyz * x - view.up.xyz * y);
-    return vec4f(tone(look_along(d)), 1.0);
+    let s = look_along(d);
+    return Out(vec4f(tone(s.color), 1.0), vec4f(s.glow, 1.0), s.depth);
 }

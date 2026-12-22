@@ -645,7 +645,7 @@ fn up(d: &[Vec3], w: u32, h: u32, x: usize, y: usize) -> Vec3 {
     let get = |x: i32, y: i32| d[(y.clamp(0, h as i32 - 1) as u32 * w + x.clamp(0, w as i32 - 1) as u32) as usize];
     // the small dot this one lies in, and the neighbour it is closer to
     let (sx, sy) = ((x / 2) as i32, (y / 2) as i32);
-    let (ox, oy) = (if x % 2 == 0 { -1 } else { 1 }, if y % 2 == 0 { -1 } else { 1 });
+    let (ox, oy) = (x as i32 % 2 * 2 - 1, y as i32 % 2 * 2 - 1);
     for (k, wx) in [(0, 0.75), (ox, 0.25)] {
         for (l, wy) in [(0, 0.75), (oy, 0.25)] {
             c += get(sx + k, sy + l) * (wx * wy);
