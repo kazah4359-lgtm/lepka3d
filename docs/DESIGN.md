@@ -1,0 +1,90 @@
+# Why it is built this way
+
+## The gap
+
+Blender can do nearly everything, by hand. An agent drives it badly: it piles up
+boxes and cylinders, the mesh comes out dirty, and before a character can move it
+needs topology, a skeleton and painted weights (see for example
+[Blender MCP, features and limits](https://www.3daistudio.com/3d-generator-ai-comparison-alternatives-guide/blender-mcp)).
+
+New engines for agents exist, and most of what we found (December 2026) makes
+parts rather than characters:
+
+| project | what it is | what we do differently |
+|---|---|---|
+| [Sculta / Forma](https://dev.to/terminalchai/sculta-the-17-mb-rust-3d-engine-replacing-headless-blender-for-ai-agents-2l4h) | Rust, polygon kernel, parts and STEP for agents, GPL | soft bodies, motion, a live window |
+| [Clayvoyant](https://www.blendernation.com/2026/12/21/clayvoyant-open-source-blender-pipeline-for-procedural-sdf-clay-stop-motion-from-yaml/) | clay films from YAML, sculpted from distance fields, rendered by Blender | no Blender: own renderer, seen live |
+| [fidget](https://github.com/mkeeter/fidget) | Rust library for implicit surfaces | a whole tool; we wrote our own core |
+| [ALICE-SDF](https://github.com/ext-sakamoro/ALICE-SDF) | Rust library for distance fields, proprietary | scenes that move, a language, a window |
+| [SDF Modeler](https://www.cgchannel.com/2025/07/check-out-streamlined-free-3d-modeling-tool-sdf-modeler/), Womp, MagicaCSG | the same kind of clay, worked by hand | text first, so an agent can do it |
+
+None of the ideas below is new by itself. We have not found them together: clay
+bodies that move, a text that a person and an agent share, and an engine that
+tells the agent in words what is wrong.
+
+## The core: distance instead of polygons
+
+A shape is a function: for any point, how far is the surface. Compared:
+
+| | polygons (Blender) | exact solids (CAD) | distance field (ours) |
+|---|---|---|---|
+| soft joints, bodies | sculpting, retopology | very hard | one number, `soft` |
+| motion | skeleton, weights, tearing | no | just compute the next frame |
+| written by an agent | long, fragile lists | good for parts | short, forgiving |
+| exact edges, STEP | yes / no | yes | no: only meshes |
+| textures from pictures | yes | no | not directly |
+| drawing | every card is made for it | through a mesh | rays, costs more |
+| opening foreign files | yes | yes | only through a conversion |
+
+We chose the field because the goal is characters that move and are described in
+words. The price is real: no exact CAD solids, no direct image textures, slower
+drawing, and meshes for other programs are a by-product.
+
+## How a frame is made
+
+1. `eval` runs the text for the moment `t` and gives placed shapes.
+2. `field` turns them into one flat program: push a shape, join, cut, paint.
+3. `Grid` splits space into boxes, coarse to fine. In a box, a shape that is too
+   far away to matter is dropped from the program (the idea is "Lipschitz
+   pruning", [Barbier and others, 2025](https://diglib.eg.org/handle/10.1111/cgf70057)). A scene of a few
+   hundred shapes comes down to a handful per box, in 5 to 60 ms on four cores.
+4. Rays walk through the boxes: empty ones are skipped, others run their program.
+
+The same boxes and programs go to the graphics card, so the window and the
+pictures agree dot by dot, and nothing is compiled when the scene changes.
+
+### Details worth knowing
+
+- **Ellipsoids.** The usual quick formula overshoots several times over for flat
+  ones, and rays pass through. Ours takes three Newton steps that approach the
+  true distance from below.
+- **Every distance is a lower bound** with slope at most one. That is what makes
+  dropping shapes and skipping boxes safe.
+- **`arm`** finds its elbow from two points and a length. That is the whole
+  "rig": move the hand.
+- **Meshes** come from dual contouring, which keeps flat sides and sharp edges.
+  A cube crossed by several sheets gets a point for each.
+
+## The text is the document
+
+Every value knows where it stands in the file. Dragging changes the last plain
+number of an expression: `1.35 + hop * 0.4` becomes `1.62 + hop * 0.4`, and the
+eye still hops. So a person and an agent can work on one file in turns.
+
+## Eyes for the agent
+
+`look` draws the scene from all sides and also checks it: a part inside another,
+a part that hangs apart in a lump of clay, a cut that touches nothing, a part
+under the ground, a jump where the clip repeats. Each remark has a line and a
+way out. In the first trial an agent that had never seen the engine built
+`examples/barista.lepka` from one sentence.
+
+## Compared with Blender
+
+What lepka does better today: from words to a moving character in minutes, one
+short file, no rigging, one 16 MB program that needs no screen.
+
+What Blender does and lepka does not: transparency and volumes, image textures,
+hair, cloth, fluids, physics, modelling by hand in detail, import and export of
+nearly everything, compositing and video editing, rendering on the graphics card,
+and a quarter of a century of polish.

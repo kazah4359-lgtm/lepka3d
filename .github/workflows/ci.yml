@@ -1,0 +1,54 @@
+name: tests
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS minutes are ten times dearer in a private repository, so it
+        # runs when a pull request is opened or ready, not on every push
+        os: ${{ fromJSON(github.event.action == 'synchronize' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Software graphics driver
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends mesa-vulkan-drivers
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - run: cargo clippy --release --all-targets -- -D warnings
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: Try the commands
+        shell: bash
+        run: |
+          mkdir -p out
+          target/release/lepka look examples/starter.lepka -o out/look.png
+          target/release/lepka mesh examples/starter.lepka -o out/starter.glb
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lepka-${{ matrix.os }}
+          path: |
+            target/release/lepka
+            target/release/lepka.exe
+            out
+          retention-days: 14

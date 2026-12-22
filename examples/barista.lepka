@@ -1,0 +1,180 @@
+// Робот-бариста. Эту сцену написал агент по одной фразе: «Сделай робота-бариста:
+// стоит за стойкой, наливает кофе в чашку, пар идёт, глаза светятся, и чтоб
+// двигался по кругу без рывка». Движка он до этого не видел.
+// A robot barista, written by an agent from that one sentence.
+//
+// Клип 6 секунд, повторяется без рывка: всё движение идёт от loop,
+// а чашки каждый круг сдвигаются на одно место.
+
+camera((1.6, 2.75, 8.2), look=(-0.05, 1.8, 0.4), lens=50)
+length(6)
+
+knob belly = 1 from 0.7 to 1.25 "Живот"
+knob eyeglow = 3 from 0 to 8 "Свет глаз"
+knob steam = 1 from 0 to 1.5 "Пар"
+
+// ---------- свет ----------
+sky(#66709c, #b09488)
+sun((-0.6, 0.9, 1), #fff0dc, power=1.5, soft=0.25)
+lamp((-1.6, 3.0, 1.3), #ffcf9c, power=1.8, radius=0.2)
+lamp((1.6, 3.0, 1.3), #ffcf9c, power=1.8, radius=0.2)
+lamp((0, 2.2, 1.0), #5fe8ff, power=0.1 * eyeglow, radius=0.2)   // отсвет глаз
+ground(#6b4a3a, rough=0.6)
+
+// ---------- материалы ----------
+let skin = mat(#7cc6a4, rough=0.35)
+let steel = mat(#dfe5ea, rough=0.38, metal=0.35)
+let copper = mat(#e08a5a, rough=0.22, metal=1)
+let dark = mat(#141a24, rough=0.12)
+let wood = mat(#b5794a, rough=0.45)
+let cream = mat(#fff4d6, rough=0.45)
+let coffee = mat(#3a1c0e, rough=0.12)
+let apron = mat(#7a3b2e, rough=0.85)
+let eyecolor = mat(#6ff4ff, rough=0.4, glow=eyeglow)
+
+// ---------- часы сцены ----------
+// 0.00-0.13 чашки едут, 0.22-0.80 льёт, 0.84-0.15 машет: "готово!"
+let top = 1.0                                   // высота стойки
+let tilt = smooth(0.13, 0.24, loop) * (1 - smooth(0.76, 0.86, loop))
+let done = smooth(0.84, 0.90, loop) + 1 - smooth(0.15, 0.22, loop)   // машет, пока чашка уезжает
+let sway = sin(360 * loop * 2)
+let blink = 1 - 0.92 * smooth(0.90, 0.915, loop) * (1 - smooth(0.93, 0.945, loop)) - 0.92 * smooth(0.40, 0.41, loop) * (1 - smooth(0.42, 0.43, loop))
+
+// ---------- чайник: начало координат на кончике носика ----------
+let tip = mix((-0.42, top + 0.84, 1.1), (-0.03, top + 0.56, 1.1), tilt)
+let ka = mix(8, -30, tilt)
+let grip = tip + (-0.88 * cos(ka) - 0.02 * sin(ka), -0.88 * sin(ka) + 0.02 * cos(ka), 0)
+
+shape kettle() {
+  group color copper {
+    pot: lathe([(0, -0.3), (0.24, -0.3), (0.26, -0.26), (0.19, 0.06), (0.17, 0.09), (0, 0.11)]) at (-0.52, 0, 0)
+    knobtop: ball(0.035) at (-0.52, 0.14, 0) color dark
+    spout: rope([(-0.32, -0.18, 0), (-0.2, -0.16, 0), (-0.14, -0.02, 0), (-0.08, 0.03, 0), (0, 0, 0)], 0.04, 0.02)
+    handle: rope([(-0.68, 0.05, 0), (-0.8, 0.1, 0), (-0.88, 0.02, 0), (-0.86, -0.14, 0), (-0.74, -0.2, 0)], 0.025, 0.025) color dark
+  }
+}
+
+// ---------- робот ----------
+hero: group at (0, 0, 0) color skin {
+  torso: clay(0.12) {
+    body: egg(0.72 * belly, 0.78, 0.62 * belly) at (0, 1.25 + 0.012 * sway, 0)
+    leg: limb((0.3, 0.6, 0), (0.34, 0.12, 0.02), 0.15, 0.18) mirror x
+    apron: paint box(0.95, 1.1, 1) at (0, 1.0, 0.75) round 0.12 color apron soft 0.015
+    strap: paint limb((0.33, 1.4, 0.6), (0.2, 2.0, 0.3), 0.05, 0.05) mirror x color apron soft 0.01
+    badge: paint tube(0.125, 1) turn (90, 0, 0) at (0.27, 1.33, 0.8) color cream soft 0.008
+    bean: paint tube(0.075, 1) turn (90, 0, 0) size (0.8, 1.15, 1) at (0.27, 1.33, 0.8) color coffee soft 0.006
+    crease: paint rope([(0.285, 1.25, 0.56), (0.25, 1.3, 0.56), (0.29, 1.36, 0.56), (0.26, 1.41, 0.56)], 0.03, 0.03) color cream soft 0.004
+  }
+  neck: tube(0.2, 0.22) at (0, 2.03, 0) color steel
+  bow: group at (0, 1.95, 0.42) color #ff6a4d rough 0.6 {
+    egg(0.12, 0.085, 0.05) at (0.12, 0, 0) mirror x
+    ball(0.05)
+  }
+
+  // левая на картинке рука держит чайник
+  let sh = (-0.66, 1.62, 0.12)
+  let shr = (0.66, 1.62, 0.12)
+  let hand = mix((0.72, top + 0.09, 1.05), (1.05, 2.1, 0.75), done) + (0.10 * sin(360 * loop * 12) * done, 0, 0)
+  shoulder: ball(0.17) at sh mirror x color steel
+  pour_arm: arm(sh, grip, 1.45, 0.1, 0.09, bend=(-1, -0.6, 0))
+  pour_elbow: ball(0.125) at elbow(sh, grip, 1.45, (-1, -0.6, 0)) color steel
+  pour_hand: ball(0.13) at grip color steel
+  free_arm: arm(shr, hand, 1.3, 0.1, 0.09, bend=(1, -0.6, 0))
+  free_elbow: ball(0.125) at elbow(shr, hand, 1.3, (1, -0.6, 0)) color steel
+  free_hand: clay(0.05) at hand turn (80 * (1 - done), 0, -8 * done) color steel {
+    palm: egg(0.12, 0.12, 0.08)
+    finger: limb((0.07, 0.05, 0), (0.1, 0.22, 0.02), 0.042, 0.042) mirror x
+    middle: limb((0, 0.05, 0), (0, 0.25, 0.02), 0.042, 0.042)
+    thumb: limb((-0.05, -0.02, 0), (-0.19, 0.07, 0.02), 0.042, 0.038)
+  }
+
+  head: group at (0, 2.13 + 0.015 * sway, 0) turn (4 + 7 * tilt, -4 * tilt + 6 * done, 2 * sin(360 * loop * 2 - 40) - 5 * done) {
+    skull: box(1.2, 0.84, 0.92) at (0, 0.42, 0) round 0.28
+    face: group color dark {
+      screen: box(0.98, 0.6, 0.12) at (0, 0.42, 0.44) round 0.06 rough 0.3
+      halo: paint egg(0.13, 0.17 * (0.3 + 0.7 * blink), 0.2) at (0.24, 0.46, 0.5) mirror x color mat(#1d7f92, rough=0.3, glow=0.12 * eyeglow) soft 0.12
+    }
+    eyes: egg(0.095, 0.13 * blink, 0.03) at (0.24, 0.46, 0.505) mirror x color eyecolor
+    smile: rope([(-0.13, 0.295, 0.51), (-0.07, 0.252, 0.513), (0, 0.238, 0.515), (0.07, 0.252, 0.513), (0.13, 0.295, 0.51)], 0.018, 0.018) color eyecolor
+    ear: tube(0.17, 0.12) turn (0, 0, 90) at (0.62, 0.42, 0) mirror x round 0.03 color steel
+    antenna: limb((0, 0.8, 0), (0, 1.08, 0), 0.025, 0.02) color steel
+    bulb: ball(0.07) at (0, 1.12, 0) color mat(#ff7a50, glow=1 + 2 * bounce(loop * 6))
+  }
+}
+
+chainik: kettle() at tip turn (0, 0, ka)
+
+// ---------- чашки ----------
+let R = 0.17
+shape cup(fill) {
+  group color cream {
+    handle: ring(0.085, 0.022) turn (90, 0, 0) at (0.2, 0.17, 0)
+    wall: lathe([(0, 0), (0.11, 0), (0.17, 0.08), (0.205, 0.32), (0, 0.32)])
+    inside: cut cone(0.11, 0.187, 0.32) at (0, 0.19, 0)
+    drink: tube(0.12 + 0.055 * fill, 0.03) at (0, 0.05 + 0.22 * fill, 0) show fill - 0.01 color coffee
+  }
+}
+for k in 0..3 {
+  let u = k + loop                                       // "возраст" чашки
+  let x = mix(mix(-1.2, 0, smooth(1, 1.13, u)), 1.2, smooth(2, 2.13, u))
+  let y = mix(-0.55, 0, smooth(0.34, 0.46, u)) - 0.55 * smooth(2.62, 2.77, u)
+  let hot = smooth(1.3, 1.45, u) * (1 - smooth(2.52, 2.64, u)) * steam
+  cups: cup(smooth(1.25, 1.8, u)) at (x, top + y, 1.1) show (u > 0.33) * (u < 2.78)
+  vapor: group at (x + 0.05, top + 0.3, 1.04) show hot - 0.05 color mat(#ffffff, rough=1, glow=0.3) {
+    for j in 0..3 {
+      // струйка пара: волна бежит вверх, кончик тает
+      let h = (0.72 - 0.16 * j) * hot
+      let q(p) = ((0.09 * j - 0.09) * (1 - 0.3 * p) + (0.015 + 0.06 * p) * sin(360 * (p * 1.3 - loop * 2 + 0.31 * j)), h * p, 0.03 * cos(360 * (p - loop * 2)) - 0.04 * j)
+      rope([q(0), q(0.14), q(0.28), q(0.42), q(0.56), q(0.7), q(0.85), q(1)], 0.03 * hot, 0.003)
+    }
+  }
+}
+
+// ---------- струя ----------
+let level = top + 0.06 + 0.22 * smooth(0.25, 0.8, loop)       // уровень кофе
+let s0 = mix(tip.y, level, smooth(0.77, 0.81, loop))
+let s1 = mix(tip.y, level, smooth(0.22, 0.25, loop))
+stream: limb((tip.x, s0, 1.1), (0, s1, 1.1), 0.02, 0.016) show (s0 - s1) - 0.03 color coffee
+
+// ---------- стойка ----------
+bar: group {
+  board: box(4.6, 0.1, 1.15) at (0, top - 0.05, 1.18) round 0.04 color wood
+  front: box(4.3, 0.92, 0.9) at (0, 0.46, 1.18) color #2f5d62 rough 0.5
+  for i in 0..5 { grain: paint box(6, 1, 0.012) at (0, top, 0.78 + i * 0.2) color #8f5a34 soft 0.012 }
+  hole: cut tube(0.25, 1.4) at (1.2, top, 1.1) mirror x color #20262c
+}
+slat: group color #3f8a86 rough 0.45 {
+  for i in 0..15 { box(0.2, 0.8, 0.05) at ((i - 7) * 0.285, 0.46, 1.64) round 0.02 }
+}
+liftL: tube(0.24, 0.04) at (-1.2, top - 0.02 - 0.55 * smooth(0.2, 0.32, loop) * (1 - smooth(0.34, 0.46, loop)), 1.1) color steel
+liftR: tube(0.24, 0.04) at (1.2, top - 0.02 - 0.55 * smooth(0.62, 0.77, loop) * (1 - smooth(0.82, 0.95, loop)), 1.1) color steel
+
+// ---------- кафе ----------
+wall: group color mat(#4a5a92, rough=0.9) {
+  box(10, 5.4, 0.2) at (0, 2.7, -1.6)
+  panel: box(10, 1.5, 0.08) at (0, 0.75, -1.48) color #8a5a48
+  rail: box(10, 0.08, 0.14) at (0, 1.5, -1.46) round 0.02 color wood
+}
+sign: group at (-2.27, 2.4, -1.38) {
+  plate: box(2.06, 0.85, 0.06) at (0, 0.27, -0.06) round 0.03 color #232a47
+  letters: group color mat(#ffb347, glow=2.5) {
+    word("КО", 0.52, 0.032) at (-0.46, 0, 0)
+    limb((0.2, 0.03, 0), (0.2, 0.49, 0), 0.032, 0.032)      // Ф собрана руками: у шрифта она нечитаемая
+    ring(0.13, 0.032) turn (90, 0, 0) size (1.25, 1, 1) at (0.2, 0.27, 0)
+    word("Е", 0.52, 0.032) at (0.68, 0, 0)
+  }
+}
+shelf: box(1.6, 0.07, 0.4) at (1.75, 2.3, -1.3) round 0.02 color wood
+jar: group at (1.75, 2.335, -1.3) {
+  for i in 0..4 {
+    let c = when(i % 2 == 0, #ff8a5c, #f5d76e)
+    tube(0.14, 0.34 + 0.08 * (i % 2)) at (-0.55 + i * 0.37, 0.19 + 0.04 * (i % 2), 0) round 0.03 color c
+    tube(0.11, 0.06) at (-0.55 + i * 0.37, 0.4 + 0.08 * (i % 2), 0) color wood
+  }
+}
+pendant: group at (1.6, 3.2, 1.3) mirror x {
+  cone(0.32, 0.08, 0.26) color copper
+  cut cone(0.28, 0.05, 0.24) at (0, -0.04, 0) color cream
+  ball(0.09) at (0, -0.06, 0) color mat(#ffe0a8, glow=4)
+  limb((0, 0.1, 0), (0, 2.5, 0), 0.012, 0.012) color dark
+}

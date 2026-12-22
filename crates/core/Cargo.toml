@@ -1,0 +1,13 @@
+[package]
+name = "lepka-core"
+description = "The geometry core of lepka3d: scene language, clay field, renderer, mesher"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam.workspace = true
+rayon.workspace = true
+png.workspace = true
+bytemuck.workspace = true

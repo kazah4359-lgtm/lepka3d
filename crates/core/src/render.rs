@@ -1,0 +1,625 @@
+//! Pictures without a screen or a graphics card.
+//!
+//! `draft` is quick and looks the same as the live window (same formulas as the
+//! shader). `fine` follows light around the scene: soft shadows, colour bouncing
+//! from one thing to another, real reflections.
+
+use crate::field::{Body, Bounds, Field};
+use crate::world::{Camera, Mat, World, linear_to_srgb};
+use glam::{Vec2, Vec3};
+use rayon::prelude::*;
+use std::sync::Arc;
+
+/// `Picture::ids` for a dot where there is no shape.
+pub const NOTHING: u32 = u32::MAX;
+pub const GROUND: u32 = u32::MAX - 1;
+
+/// The sky lights things less than it shines into the camera, so that the
+/// background keeps the colour it was given and shapes are not washed out.
+pub const FILL: f32 = 0.6;
+
+/// Space between letters on flat pictures.
+const GAP: f32 = 0.3;
+
+#[derive(Clone, Debug)]
+pub struct Picture {
+    pub w: u32,
+    pub h: u32,
+    pub rgb: Vec<[u8; 3]>,
+    /// Which item each dot shows.
+    pub ids: Vec<u32>,
+}
+
+/// A world ready to be looked at.
+pub struct Stage {
+    pub world: Arc<World>,
+    pub body: Body,
+    pub bounds: Bounds,
+    /// The size the look depends on: shading distances, the edge of the ground.
+    pub size: f32,
+}
+
+/// Six ways to walk around a model.
+pub const SIDES: [(&str, Vec3); 6] = [
+    ("front", Vec3::new(0.0, 0.12, 1.0)),
+    ("right", Vec3::new(1.0, 0.12, 0.0)),
+    ("back", Vec3::new(0.0, 0.12, -1.0)),
+    ("left", Vec3::new(-1.0, 0.12, 0.0)),
+    ("top", Vec3::new(0.0, 1.0, 0.001)),
+    ("corner", Vec3::new(0.75, 0.45, 1.0)),
+];
+
+struct Dot {
+    p: Vec3,
+    n: Vec3,
+    mat: Mat,
+    id: u32,
+    t: f32,
+}
+
+impl Stage {
+    pub fn new(world: impl Into<Arc<World>>, grid: u32) -> Stage {
+        let world = world.into();
+        let field = Field::new(&world);
+        Self::with(world, field, grid)
+    }
+
+    pub fn with(world: Arc<World>, field: Field, grid: u32) -> Stage {
+        let bounds = field.bounds.unwrap_or(Bounds { min: Vec3::ZERO, max: Vec3::ONE });
+        let size = bounds.size().max_element().max(1e-3);
+        Stage { world, body: Body::new(field, grid), bounds, size }
+    }
+
+    /// The scene's own camera, or one that fits everything in.
+    pub fn camera(&self, aspect: f32) -> Camera {
+        self.world.camera.unwrap_or_else(|| self.fit(Vec3::new(0.45, 0.3, 1.0), aspect))
+    }
+
+    /// Look at the whole model from a direction.
+    pub fn fit(&self, from: Vec3, aspect: f32) -> Camera {
+        let lens = 55.0;
+        let look = self.bounds.center();
+        let mut cam = Camera { from: look + from.normalize(), look, lens };
+        let (r, u, f, k) = cam.basis();
+        let mut far = 0.0f32;
+        for i in 0..8 {
+            let pick = |b: i32, lo: f32, hi: f32| if i & b == 0 { lo } else { hi };
+            let c = Vec3::new(
+                pick(1, self.bounds.min.x, self.bounds.max.x),
+                pick(2, self.bounds.min.y, self.bounds.max.y),
+                pick(4, self.bounds.min.z, self.bounds.max.z),
+            ) - look;
+            let side = c.dot(r).abs() / k;
+            let tall = c.dot(u).abs() / (k / aspect);
+            far = far.max(side.max(tall) * 1.12 - c.dot(f));
+        }
+        cam.from = look + from.normalize() * far.max(self.size * 0.1);
+        cam
+    }
+
+    pub fn sky(&self, d: Vec3) -> Vec3 {
+        let x = ((d.y + 0.08) / 0.75).clamp(0.0, 1.0);
+        self.world.sky_bottom.lerp(self.world.sky_top, x * x * (3.0 - 2.0 * x))
+    }
+
+    fn hit(&self, o: Vec3, d: Vec3, t0: f32, cone: f32) -> Option<Dot> {
+        let ground = self.world.ground.and_then(|g| {
+            let t = (g.y - o.y) / d.y;
+            (t > t0 && t.is_finite()).then_some((t, g))
+        });
+        let far = ground.map_or(f32::MAX, |g| g.0);
+        if self.body.field.code.is_empty() {
+            // an empty scene still has its ground
+        } else if let Some(h) = self.body.trace(o, d, t0, far, cone) {
+            let e = (cone * h.t * 0.7).max(self.body.grid.cell * 0.01).min(self.body.grid.cell * 0.08);
+            let s = self.body.surf(h.p);
+            return Some(Dot { p: h.p, n: self.body.normal(h.p, e), mat: s.mat, id: s.item, t: h.t });
+        }
+        let (t, g) = ground?;
+        let p = o + d * t;
+        Some(Dot { p, n: Vec3::Y, mat: Mat { color: g.color, rough: g.rough, metal: 0.0, glow: 0.0 }, id: GROUND, t })
+    }
+
+    /// What is seen at a dot of a picture: the item and the point on its surface.
+    pub fn pick(&self, cam: &Camera, w: u32, h: u32, x: f32, y: f32) -> Option<(u32, Vec3)> {
+        let lens = Lens::new(cam, w, h);
+        let dot = self.hit(cam.from, lens.ray(x, y), 0.0, lens.cone)?;
+        (dot.id != GROUND).then_some((dot.id, dot.p))
+    }
+
+    /// The ground melts into the sky with distance: no hard horizon.
+    fn haze(&self, dot: &Dot) -> f32 {
+        if dot.id != GROUND {
+            return 0.0;
+        }
+        let c = self.bounds.center();
+        let r = Vec2::new(dot.p.x - c.x, dot.p.z - c.z).length() / self.size;
+        let x = ((r - 1.5) / 7.0).clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    }
+
+    // ------------------------------------------------------------ quick look
+
+    /// 1 in full light, 0 in full shadow. `soft` is the light's angular size.
+    fn shadow(&self, o: Vec3, l: Vec3, soft: f32, far: f32) -> f32 {
+        let g = &self.body.grid;
+        let inv = l.recip();
+        let (a, b) = ((g.min - o) * inv, (g.max() - o) * inv);
+        let start = g.cell * 0.05;
+        let mut t = a.min(b).max_element().max(start);
+        let end = a.max(b).min_element().min(far);
+        let mut lit = 1.0f32;
+        for _ in 0..96 {
+            if t >= end {
+                break;
+            }
+            let wide = soft.max(0.004) * t;
+            let d = self.body.free(o + l * t, wide);
+            lit = lit.min(0.5 + 0.5 * d / wide);
+            if lit <= 0.0 {
+                return 0.0;
+            }
+            // small steps where the edge of the shadow is, or it comes out in stripes
+            let step = if d < wide * 2.0 { 0.5 } else { 1.0 };
+            t += (d.abs() * step).max(g.cell * 0.12);
+        }
+        lit * lit * (3.0 - 2.0 * lit)
+    }
+
+    /// How open the surroundings of a point are, 0..1.
+    fn open(&self, p: Vec3, n: Vec3) -> f32 {
+        let reach = self.size * 0.09;
+        let (mut shut, mut w) = (0.0, 1.0);
+        for i in 1..=5 {
+            let h = reach * i as f32 / 5.0;
+            shut += (h - self.body.free(p + n * h, h)).max(0.0) * w;
+            w *= 0.72;
+        }
+        let ground = self.world.ground.map_or(1.0, |g| {
+            if n.y >= 0.0 { 1.0 } else { 1.0 + n.y * 0.5 * (1.0 - ((p.y - g.y) / reach / 3.0).clamp(0.0, 1.0)) }
+        });
+        ground / (1.0 + 1.5 * shut / reach)
+    }
+
+    fn quick(&self, d: Vec3, dot: &Dot) -> Vec3 {
+        let Dot { p, n, mat, .. } = dot;
+        let v = -d;
+        let o = *p + *n * self.body.grid.cell * 0.05;
+        let open = self.open(*p, *n);
+        let nv = n.dot(v).max(0.0);
+        let f0 = Vec3::splat(0.04).lerp(mat.color, mat.metal);
+        let diffuse = mat.color * (1.0 - mat.metal);
+        // light from the sky above and from the ground below
+        let up = 0.5 + 0.5 * n.y;
+        let floor = self.world.ground.map_or(self.world.sky_bottom, |g| g.color * 0.75);
+        let around = floor.lerp(self.world.sky_top.lerp(self.world.sky_bottom, 0.5), up) * FILL;
+        let mut out = diffuse * around * open;
+        let r = d - *n * 2.0 * d.dot(*n);
+        let edge = (1.0 - nv).powi(5) * (1.0 - mat.rough);
+        let f = f0 + (Vec3::ONE - f0) * edge;
+        let mirror = if r.y >= 0.0 { self.sky(r) } else { floor.lerp(self.sky(r), (1.0 + r.y * 4.0).max(0.0)) };
+        let mirror = mirror.lerp(around / FILL, mat.rough);
+        out += f * mirror * FILL * open;
+        let mut add = |l: Vec3, light: Vec3, soft: f32, far: f32| {
+            let nl = n.dot(l);
+            if nl > 0.0 && light.max_element() > 0.0 {
+                let s = self.shadow(o, l, soft, far);
+                if s > 0.0 {
+                    out += (diffuse + gloss(*n, v, l, mat.rough, f0)) * light * nl * s;
+                }
+            }
+        };
+        let sun = &self.world.sun;
+        add(sun.dir, sun.light, sun.soft, f32::MAX);
+        for lamp in &self.world.lamps {
+            let to = lamp.at - *p;
+            let dist = to.length().max(1e-4);
+            add(to / dist, lamp.light / (dist * dist).max(lamp.radius * lamp.radius), lamp.radius / dist, dist);
+        }
+        out + mat.color * mat.glow
+    }
+
+    /// The quick picture. `aa` x `aa` rays for each dot.
+    pub fn draft(&self, cam: &Camera, w: u32, h: u32, aa: u32) -> Picture {
+        let lens = Lens::new(cam, w, h);
+        let dots: Vec<([u8; 3], u32)> = (0..w * h)
+            .into_par_iter()
+            .with_min_len(256)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let mut sum = Vec3::ZERO;
+                let mut id = NOTHING;
+                for s in 0..aa * aa {
+                    let off = Vec2::new((s % aa) as f32 + 0.5, (s / aa) as f32 + 0.5) / aa as f32;
+                    let d = lens.ray(x as f32 + off.x, y as f32 + off.y);
+                    let c = match self.hit(cam.from, d, 0.0, lens.cone) {
+                        None => self.sky(d),
+                        Some(dot) => {
+                            if s == 0 {
+                                id = dot.id;
+                            }
+                            let haze = self.haze(&dot);
+                            let c = if haze < 1.0 { self.quick(d, &dot) } else { Vec3::ZERO };
+                            c.lerp(self.sky(Vec3::new(d.x, 0.0, d.z).normalize()), haze)
+                        }
+                    };
+                    sum += tone(c);
+                }
+                (bytes(sum / (aa * aa) as f32), id)
+            })
+            .collect();
+        Picture { w, h, rgb: dots.iter().map(|d| d.0).collect(), ids: dots.iter().map(|d| d.1).collect() }
+    }
+
+    // ----------------------------------------------------------- fine picture
+
+    /// Follow light around: `rays` paths for each dot, then clean up the grain.
+    pub fn fine(&self, cam: &Camera, w: u32, h: u32, rays: u32, seed: u32) -> Picture {
+        let lens = Lens::new(cam, w, h);
+        #[derive(Clone, Copy)]
+        struct Sample {
+            light: Vec3,
+            color: Vec3,
+            n: Vec3,
+            t: f32,
+            id: u32,
+            direct: Vec3,
+        }
+        let mut buf: Vec<Sample> = (0..w * h)
+            .into_par_iter()
+            .with_min_len(64)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let mut rng = Rng::new(i ^ seed.wrapping_mul(0x9E37_79B9));
+                let shift = Vec2::new(rng.next(), rng.next());
+                let mut s = Sample { light: Vec3::ZERO, color: Vec3::ZERO, n: Vec3::ZERO, t: 0.0, id: NOTHING, direct: Vec3::ZERO };
+                for k in 0..rays {
+                    // evenly spread offsets inside the dot
+                    let off = Vec2::new(
+                        (shift.x + k as f32 * 0.754_877_7).fract(),
+                        (shift.y + k as f32 * 0.569_840_3).fract(),
+                    );
+                    let d = lens.ray(x as f32 + off.x, y as f32 + off.y);
+                    let Some(dot) = self.hit(cam.from, d, 0.0, lens.cone) else {
+                        s.direct += self.sky(d);
+                        s.color += Vec3::ONE;
+                        s.t += 1e5;
+                        continue;
+                    };
+                    let haze = self.haze(&dot);
+                    if k == 0 {
+                        s.id = dot.id;
+                    }
+                    s.direct += self.sky(Vec3::new(d.x, 0.0, d.z).normalize()) * haze + dot.mat.color * dot.mat.glow * (1.0 - haze);
+                    s.n += dot.n;
+                    s.t += dot.t;
+                    s.color += dot.mat.color;
+                    if haze < 1.0 {
+                        // grain is cleaned with the surface's own colour taken out
+                        let c = self.follow(d, &dot, &mut rng) * (1.0 - haze);
+                        s.light += c / (dot.mat.color + 0.02);
+                    }
+                }
+                let k = 1.0 / rays as f32;
+                Sample { light: s.light * k, color: s.color * k, n: s.n.normalize_or_zero(), t: s.t * k, id: s.id, direct: s.direct * k }
+            })
+            .collect();
+
+        // a dot much brighter than all its neighbours is grain, not light
+        let lum: Vec<f32> = buf.iter().map(|s| luma(s.light)).collect();
+        for y in 1..h as usize - 1 {
+            for x in 1..w as usize - 1 {
+                let i = y * w as usize + x;
+                let around = [i - 1, i + 1, i - w as usize, i + w as usize, i - w as usize - 1, i - w as usize + 1, i + w as usize - 1, i + w as usize + 1];
+                let most = around.iter().map(|&k| lum[k]).fold(0.0, f32::max) * 1.5 + 0.02;
+                if lum[i] > most {
+                    buf[i].light *= most / lum[i];
+                }
+            }
+        }
+
+        for step in [1i32, 2, 4, 8] {
+            let from = &buf;
+            let next: Vec<Vec3> = (0..(w * h) as i32)
+                .into_par_iter()
+                .with_min_len(256)
+                .map(|i| {
+                    let (x, y) = (i % w as i32, i / w as i32);
+                    let me = from[i as usize];
+                    let (mut sum, mut total) = (Vec3::ZERO, 0.0);
+                    for dy in -2..=2i32 {
+                        for dx in -2..=2i32 {
+                            let (qx, qy) = (x + dx * step, y + dy * step);
+                            if qx < 0 || qy < 0 || qx >= w as i32 || qy >= h as i32 {
+                                continue;
+                            }
+                            let q = &from[(qy * w as i32 + qx) as usize];
+                            let kernel = [0.375, 0.25, 0.0625][dx.unsigned_abs() as usize] * [0.375, 0.25, 0.0625][dy.unsigned_abs() as usize];
+                            let wn = me.n.dot(q.n).max(0.0).powi(48);
+                            let wt = (-(me.t - q.t).abs() / (me.t * lens.cone * step as f32 * 6.0 + 1e-6)).exp();
+                            // light itself may change sharply: a shadow's edge
+                            let grain = 3.0 / (rays as f32).sqrt() / step as f32;
+                            let dl = (luma(me.light) - luma(q.light)).abs() / (luma(me.light) + luma(q.light) + 0.05);
+                            let wl = (-(dl / grain).powi(2)).exp();
+                            let k = kernel * wn * wt * wl;
+                            sum += q.light * k;
+                            total += k;
+                        }
+                    }
+                    if total > 1e-6 { sum / total } else { me.light }
+                })
+                .collect();
+            for (b, l) in buf.iter_mut().zip(next) {
+                b.light = l;
+            }
+        }
+        let rgb = buf.par_iter().map(|s| bytes(tone(s.light * (s.color + 0.02) + s.direct))).collect();
+        Picture { w, h, rgb, ids: buf.iter().map(|s| s.id).collect() }
+    }
+
+    /// Light that a surface sends towards the camera, its own glow left out.
+    fn follow(&self, d: Vec3, first: &Dot, rng: &mut Rng) -> Vec3 {
+        let mut out = Vec3::ZERO;
+        let mut through = Vec3::ONE;
+        let mut dir = d;
+        let mut here = Dot { p: first.p, n: first.n, mat: first.mat, id: first.id, t: first.t };
+        let lift = self.body.grid.cell * 0.03;
+        for bounce in 0..4 {
+            let (n, mat) = (here.n, here.mat);
+            let n = if n.dot(dir) > 0.0 { (n - dir * n.dot(dir)).normalize_or(n) } else { n };
+            let v = -dir;
+            let o = here.p + n * lift;
+            let f0 = Vec3::splat(0.04).lerp(mat.color, mat.metal);
+            let diffuse = mat.color * (1.0 - mat.metal);
+
+            let mut lit = Vec3::ZERO;
+            let mut add = |l: Vec3, light: Vec3, far: f32| {
+                let nl = n.dot(l);
+                if nl > 0.0 && self.body.trace(o, l, 0.0, far, 1e-3).is_none() {
+                    lit += (diffuse + gloss(n, v, l, mat.rough, f0)) * light * nl;
+                }
+            };
+            // every light for the surface that is seen, one picked at random for the rest
+            let lights = 1 + self.world.lamps.len();
+            let one = (bounce > 0).then(|| ((rng.next() * lights as f32) as usize).min(lights - 1));
+            for k in 0..lights {
+                if one.is_some_and(|o| o != k) {
+                    continue;
+                }
+                let more = if one.is_some() { lights as f32 } else { 1.0 };
+                if k == 0 {
+                    let sun = &self.world.sun;
+                    if sun.light.max_element() > 0.0 {
+                        add(in_cone(sun.dir, sun.soft, rng), sun.light * more, f32::MAX);
+                    }
+                } else {
+                    let lamp = &self.world.lamps[k - 1];
+                    let to = lamp.at + on_ball(rng) * lamp.radius - here.p;
+                    let dist = to.length().max(1e-4);
+                    add(to / dist, lamp.light * more / (dist * dist).max(lamp.radius * lamp.radius), dist);
+                }
+            }
+            let lit = through * lit;
+            // a rare very bright path would leave a speck
+            out += if bounce == 0 { lit } else { lit.min(Vec3::splat(2.0)) };
+            if bounce == 3 {
+                break;
+            }
+
+            // where the light could have come from
+            let nv = n.dot(v).clamp(0.0, 1.0);
+            let f = f0 + (Vec3::ONE - f0) * (1.0 - nv).powi(5) * (1.0 - mat.rough * 0.7);
+            let shine = luma(f) / (luma(f) + luma(diffuse) * (1.0 - luma(f)) + 1e-6);
+            let shine = shine.clamp(0.08, 1.0);
+            if rng.next() < shine {
+                let a = mat.rough * mat.rough;
+                let half = facet(n, v, a, rng);
+                dir = (half * 2.0 * v.dot(half) - v).normalize();
+                if dir.dot(n) <= 0.0 {
+                    break;
+                }
+                let fh = f0 + (Vec3::ONE - f0) * (1.0 - v.dot(half).max(0.0)).powi(5);
+                through *= fh * smith(n.dot(dir), a) / shine;
+            } else {
+                dir = (n + on_ball(rng) * 0.999).normalize();
+                through *= diffuse * (Vec3::ONE - f) / (1.0 - shine);
+            }
+            let strong = through.max_element();
+            if strong < 0.01 {
+                break;
+            }
+            match self.hit(o, dir, 0.0, 2e-3) {
+                None => {
+                    out += through * self.sky(dir) * FILL;
+                    break;
+                }
+                Some(next) => {
+                    let haze = self.haze(&next);
+                    if haze > 0.5 {
+                        out += through * self.world.sky_bottom * FILL;
+                        break;
+                    }
+                    out += (through * next.mat.color * next.mat.glow).min(Vec3::splat(3.0));
+                    here = next;
+                }
+            }
+        }
+        out
+    }
+}
+
+/// How finely to cut space for a scene. A crowded one is worth more cells: the
+/// programs in them get short. A `live` picture must also build them every frame.
+pub fn cells_for(w: &World, live: bool) -> u32 {
+    let crowded = w.items.iter().filter(|i| matches!(i.what, crate::world::What::Prim(_))).count() > 60;
+    match (live, crowded) {
+        (true, false) => 32,
+        (true, true) | (false, false) => 64,
+        (false, true) => 128,
+    }
+}
+
+pub struct Lens {
+    r: Vec3,
+    u: Vec3,
+    f: Vec3,
+    /// Size of one dot at distance 1.
+    pub cone: f32,
+    w: f32,
+    h: f32,
+}
+
+impl Lens {
+    pub fn new(cam: &Camera, w: u32, h: u32) -> Lens {
+        let (r, u, f, k) = cam.basis();
+        Lens { r, u, f, cone: 2.0 * k / w as f32, w: w as f32, h: h as f32 }
+    }
+    pub fn ray(&self, x: f32, y: f32) -> Vec3 {
+        (self.f + self.r * (x - self.w * 0.5) * self.cone - self.u * (y - self.h * 0.5) * self.cone).normalize()
+    }
+}
+
+/// Mirror-like part of the light (GGX).
+fn gloss(n: Vec3, v: Vec3, l: Vec3, rough: f32, f0: Vec3) -> Vec3 {
+    let h = (v + l).normalize_or(n);
+    let a = (rough * rough).max(0.002);
+    let (nh, nv, nl, vh) = (n.dot(h).max(0.0), n.dot(v).max(1e-3), n.dot(l).max(1e-3), v.dot(h).max(0.0));
+    let q = nh * nh * (a * a - 1.0) + 1.0;
+    let d = a * a / (q * q);
+    let k = a * 0.5;
+    let g = 0.25 / ((nv * (1.0 - k) + k) * (nl * (1.0 - k) + k));
+    // light is given as if already divided by pi, hence no pi here
+    (f0 + (Vec3::ONE - f0) * (1.0 - vh).powi(5)) * d * g
+}
+
+fn smith(nl: f32, a: f32) -> f32 {
+    2.0 * nl / (nl + (a * a + (1.0 - a * a) * nl * nl).sqrt()).max(1e-6)
+}
+
+/// A random microfacet seen from `v` (Dupuy and Benyoub, 2023).
+fn facet(n: Vec3, v: Vec3, a: f32, rng: &mut Rng) -> Vec3 {
+    let (t, b) = n.any_orthonormal_pair();
+    let w = Vec3::new(v.dot(t) * a, v.dot(b) * a, v.dot(n).max(1e-4)).normalize();
+    let phi = std::f32::consts::TAU * rng.next();
+    let z = (1.0 - rng.next()) * (1.0 + w.z) - w.z;
+    let s = (1.0 - z * z).max(0.0).sqrt();
+    let h = Vec3::new(s * phi.cos(), s * phi.sin(), z) + w;
+    (t * h.x * a + b * h.y * a + n * h.z.max(1e-6)).normalize()
+}
+
+fn on_ball(rng: &mut Rng) -> Vec3 {
+    let z = 1.0 - 2.0 * rng.next();
+    let r = (1.0 - z * z).max(0.0).sqrt();
+    let a = std::f32::consts::TAU * rng.next();
+    Vec3::new(r * a.cos(), r * a.sin(), z)
+}
+
+fn in_cone(d: Vec3, soft: f32, rng: &mut Rng) -> Vec3 {
+    let (t, b) = d.any_orthonormal_pair();
+    let r = soft * rng.next().sqrt();
+    let a = std::f32::consts::TAU * rng.next();
+    (d + t * r * a.cos() + b * r * a.sin()).normalize()
+}
+
+struct Rng(u32);
+
+impl Rng {
+    fn new(seed: u32) -> Rng {
+        let mut r = Rng(seed.wrapping_mul(747_796_405).wrapping_add(2_891_336_453));
+        r.next();
+        r
+    }
+    fn next(&mut self) -> f32 {
+        self.0 = self.0.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+        let w = ((self.0 >> ((self.0 >> 28) + 4)) ^ self.0).wrapping_mul(277_803_737);
+        (((w >> 22) ^ w) >> 8) as f32 / 16_777_216.0
+    }
+}
+
+fn luma(c: Vec3) -> f32 {
+    c.dot(Vec3::new(0.2126, 0.7152, 0.0722))
+}
+
+/// Squeeze bright light into what a screen can show and keep colours as they
+/// are named in the scene (the Khronos "neutral" curve).
+pub fn tone(c: Vec3) -> Vec3 {
+    let c = c.max(Vec3::ZERO);
+    let x = c.min_element();
+    let off = if x < 0.08 { x - 6.25 * x * x } else { 0.04 };
+    let c = c - off;
+    let peak = c.max_element();
+    let start = 0.8 - 0.04;
+    if peak < start {
+        return c;
+    }
+    let d = 1.0 - start;
+    let new = 1.0 - d * d / (peak + d - start);
+    let c = c * new / peak;
+    let g = 1.0 - 1.0 / (0.15 * (peak - new) + 1.0);
+    c.lerp(Vec3::splat(new), g)
+}
+
+pub fn bytes(c: Vec3) -> [u8; 3] {
+    [c.x, c.y, c.z].map(|v| (linear_to_srgb(v) * 255.0 + 0.5) as u8)
+}
+
+impl Picture {
+    pub fn blank(w: u32, h: u32, c: [u8; 3]) -> Picture {
+        let n = (w * h) as usize;
+        Picture { w, h, rgb: vec![c; n], ids: vec![NOTHING; n] }
+    }
+
+    pub fn png(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut e = png::Encoder::new(&mut out, self.w, self.h);
+        e.set_color(png::ColorType::Rgb);
+        e.set_depth(png::BitDepth::Eight);
+        e.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+        let mut w = e.write_header().expect("a picture has a size");
+        w.write_image_data(self.rgb.as_flattened()).expect("writing to memory cannot fail");
+        w.finish().expect("writing to memory cannot fail");
+        out
+    }
+
+    pub fn put(&mut self, x: u32, y: u32, p: &Picture) {
+        for j in 0..p.h.min(self.h.saturating_sub(y)) {
+            for i in 0..p.w.min(self.w.saturating_sub(x)) {
+                let (a, b) = (((y + j) * self.w + x + i) as usize, (j * p.w + i) as usize);
+                self.rgb[a] = p.rgb[b];
+                self.ids[a] = p.ids[b];
+            }
+        }
+    }
+
+    /// A caption that can be read on any background.
+    pub fn label(&mut self, x: f32, y: f32, h: f32, text: &str) {
+        self.text(x, y, h, 0.2, text, [250, 250, 250]);
+        self.text(x, y, h, 0.075, text, [24, 24, 28]);
+    }
+
+    /// Write a line of text with our own letters. `h` is the height of a capital,
+    /// `thick` is half the width of a stroke, in letter heights.
+    pub fn text(&mut self, x: f32, y: f32, h: f32, thick: f32, text: &str, c: [u8; 3]) {
+        let (lines, _) = crate::letters::strokes(text, GAP);
+        let half = crate::letters::width(text, GAP) * 0.5;
+        let r = h * thick;
+        for l in &lines {
+            for w in l.windows(2) {
+                let p = |q: [f32; 2]| Vec2::new(x + (q[0] + half) * h, y + (1.0 - q[1]) * h);
+                let (a, b) = (p(w[0]), p(w[1]));
+                let (lo, hi) = (a.min(b) - r - 1.0, a.max(b) + r + 1.0);
+                for j in lo.y.max(0.0) as u32..(hi.y.max(0.0) as u32 + 1).min(self.h) {
+                    for i in lo.x.max(0.0) as u32..(hi.x.max(0.0) as u32 + 1).min(self.w) {
+                        let q = Vec2::new(i as f32 + 0.5, j as f32 + 0.5);
+                        let k = ((q - a).dot(b - a) / (b - a).length_squared().max(1e-9)).clamp(0.0, 1.0);
+                        let cover = (r + 0.5 - q.distance(a + (b - a) * k)).clamp(0.0, 1.0);
+                        let dot = &mut self.rgb[(j * self.w + i) as usize];
+                        for n in 0..3 {
+                            dot[n] = (dot[n] as f32 + (c[n] as f32 - dot[n] as f32) * cover) as u8;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
