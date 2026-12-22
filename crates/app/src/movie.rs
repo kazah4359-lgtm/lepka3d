@@ -10,8 +10,9 @@ use rayon::prelude::*;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::Instant;
 
-fn ffmpeg(out: &Path, (w, h): (u32, u32), fps: f64, clear: bool) -> std::io::Result<Child> {
+pub fn ffmpeg(out: &Path, (w, h): (u32, u32), fps: f64, clear: bool) -> std::io::Result<Child> {
     let mut c = Command::new("ffmpeg");
     c.args(["-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", if clear { "rgba" } else { "rgb24" }])
         .args(["-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"]);
@@ -193,7 +194,7 @@ impl<'a> Plan<'a> {
 }
 
 /// Rays through every edge.
-const RAYS: u32 = 4;
+pub const RAYS: u32 = 4;
 
 /// A frame, ready to be drawn.
 pub type Ready = Vec<(Stage, Camera)>;
@@ -223,9 +224,22 @@ pub fn by_processor(p: &Plan, i: u32) -> Result<Picture, String> {
     })
 }
 
+/// Where the time of a clip went, in seconds. The first three follow one another.
+#[derive(Default)]
+pub struct Spent {
+    /// The card had nothing to draw: the processor was still at it.
+    pub unready: f64,
+    /// Handing frames over to the card.
+    pub handing: f64,
+    /// We waited for the card.
+    pub drawing: f64,
+    /// Finished frames going out.
+    pub taking: f64,
+}
+
 /// Frames drawn by the graphics card. While it draws some, the processor's cores
 /// prepare the next ones.
-pub fn by_card(p: &Plan, card: &mut Card, frames: std::ops::Range<u32>, mut take: impl FnMut(u32, Vec<[u8; 3]>) -> Done) -> Done {
+pub fn by_card(p: &Plan, card: &mut Card, frames: std::ops::Range<u32>, mut take: impl FnMut(u32, Vec<[u8; 3]>) -> Done) -> Result<Spent, String> {
     let group = (rayon::current_num_threads() as u32).clamp(2, 8);
     let (send, get) = std::sync::mpsc::sync_channel::<Vec<(u32, Result<Ready, String>)>>(1);
     std::thread::scope(|s| {
@@ -242,19 +256,31 @@ pub fn by_card(p: &Plan, card: &mut Card, frames: std::ops::Range<u32>, mut take
             }
         });
         let mut done = frames.start;
+        let mut spent = Spent::default();
+        let waited = card.waited;
+        let mut clock = Instant::now();
+        let mut lap = |to: &mut f64| *to += std::mem::replace(&mut clock, Instant::now()).elapsed().as_secs_f64();
         for list in get {
+            lap(&mut spent.unready);
             for (i, r) in list {
-                if let Some(rgb) = card.draw(&r?, p.size, RAYS, p.turn(i).0 + 1) {
+                let out = card.draw(&r?, p.size, RAYS, p.turn(i).0 + 1);
+                lap(&mut spent.handing);
+                if let Some(rgb) = out {
                     take(done, rgb)?;
                     done += 1;
+                    lap(&mut spent.taking);
                 }
             }
         }
         while let Some(rgb) = card.take() {
+            lap(&mut spent.handing);
             take(done, rgb)?;
             done += 1;
+            lap(&mut spent.taking);
         }
-        Ok(())
+        spent.drawing = (card.waited - waited).as_secs_f64();
+        spent.handing -= spent.drawing;
+        Ok(spent)
     })
 }
 
@@ -360,7 +386,7 @@ pub fn movie(s: &Opened, o: &Opts) -> Done {
     warn_light(s, o, p.frames as f64 / p.fps);
     let mut sink = Sink::open(&path, p.size, p.fps, o.clear)?;
     let mut light = o.light.as_ref().map(|l| Sink::open(l, p.size, p.fps, false)).transpose()?;
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let mut parts = Vec::new();
     let mut take = |i: u32, rgb: Vec<[u8; 3]>| -> Done {
         parts.push(rgb);

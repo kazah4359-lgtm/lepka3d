@@ -34,8 +34,20 @@ for i in 0..40 {
 let nod = 1 + 0.03 * shiver(drop, 3, 4) + 0.02 * shiver(hit, 4, 5)
 bowl: group at bowl_at size 1.15 * nod turn (0, 0, 4 * sin(360 * loop)) shadow [10, -22, 16, 0.5] {
   picture("bowl.png")
-  // the soup itself, cut out of the same picture: 129 is how wide the bowl is inside
-  if drop > 0 { pool(129, drop, "soup.png") at (0, 0, 1) color #ffa030 }
+  // the soup itself: 129 is how wide the bowl is inside. What is solid in it lies on
+  // it as pictures of their own: the waves carry them, but do not bend them
+  pool(129, drop, "soup.png") at (0, 0, 1) color #ffa030 {
+    for i in 0..11 {
+      let far = 103 * sqrt((i + 0.6) / 11)
+      picture("pieces/", 40 + 12 * rand(i, 30), frame=i) at (cos(137.5 * i + 30) * far, sin(137.5 * i + 30) * far, 0)
+        turn (0, 0, 360 * rand(i, 31)) shadow [2, -3, 3, 0.45]
+    }
+    for i in 0..14 {
+      let far = 116 * sqrt(rand(i, 32))
+      picture("dill/", 17 + 7 * rand(i, 33), frame=i) at (cos(360 * rand(i, 34)) * far, sin(360 * rand(i, 34)) * far, 0)
+        turn (0, 0, 360 * rand(i, 35)) shadow [1, -1.5, 1.5, 0.4]
+    }
+  }
 }
 steam(400, 480, loop * 2) at bowl_at + (0, 125, 0) opacity 0.8
 steam(300, 400, loop * 2 + 0.4, 5) at bowl_at + (20, 105, 0) opacity 0.5

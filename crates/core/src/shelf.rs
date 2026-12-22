@@ -5,7 +5,7 @@ use crate::tr;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Level {
@@ -171,32 +171,63 @@ fn half(d: &[[f32; 4]], w: u32, h: u32) -> (Vec<[f32; 4]>, u32, u32) {
 pub struct Shelf {
     pub dir: PathBuf,
     seen: Mutex<HashMap<String, Seen>>,
+    folders: Mutex<HashMap<String, (Instant, Names)>>,
 }
 
-type Seen = (Option<SystemTime>, Result<Arc<Image>, String>);
+#[derive(Debug)]
+struct Seen {
+    /// When we last looked whether the file has changed.
+    asked: Instant,
+    time: Option<SystemTime>,
+    image: Result<Arc<Image>, String>,
+}
+
+/// A clip asks for the same pictures thousands of times a second, and asking the disk
+/// takes longer than drawing. This often is often enough to notice a new one.
+const AGAIN: Duration = Duration::from_millis(300);
+
+type Names = Result<Arc<Vec<String>>, String>;
 
 impl Shelf {
     pub fn new(dir: impl Into<PathBuf>) -> Shelf {
-        Shelf { dir: dir.into(), seen: Mutex::default() }
+        Shelf { dir: dir.into(), ..Shelf::default() }
     }
 
     /// The picture in a file. A changed file is read again.
     pub fn get(&self, name: &str) -> Result<Arc<Image>, String> {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = seen.get(name)
+            && s.asked.elapsed() < AGAIN
+        {
+            return s.image.clone();
+        }
         let path = self.dir.join(name);
         let time = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((t, r)) = seen.get(name)
-            && *t == time
+        if let Some(s) = seen.get_mut(name)
+            && s.time == time
         {
-            return r.clone();
+            s.asked = Instant::now();
+            return s.image.clone();
         }
-        let r = self.read(&path, name).map(Arc::new);
-        seen.insert(name.into(), (time, r.clone()));
-        r
+        let image = self.read(&path, name).map(Arc::new);
+        seen.insert(name.into(), Seen { asked: Instant::now(), time, image: image.clone() });
+        image
     }
 
     /// The pictures in a folder in the order of their names, as paths from the scene.
-    pub fn folder(&self, name: &str) -> Result<Vec<String>, String> {
+    pub fn folder(&self, name: &str) -> Names {
+        let mut folders = self.folders.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((asked, list)) = folders.get(name)
+            && asked.elapsed() < AGAIN
+        {
+            return list.clone();
+        }
+        let list = self.list(name).map(Arc::new);
+        folders.insert(name.into(), (Instant::now(), list.clone()));
+        list
+    }
+
+    fn list(&self, name: &str) -> Result<Vec<String>, String> {
         let list = std::fs::read_dir(self.dir.join(name)).map_err(|_| tr!("такой папки рядом со сценой нет", "there is no such folder next to the scene"))?;
         let mut out: Vec<String> = list.flatten().map(|f| f.file_name().to_string_lossy().to_string()).filter(|f| f.ends_with(".png")).collect();
         out.sort();
@@ -208,7 +239,7 @@ impl Shelf {
 
     /// Put a picture on the shelf without a file.
     pub fn put(&self, name: &str, i: Image) {
-        self.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(name.into(), (None, Ok(Arc::new(i))));
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(name.into(), Seen { asked: Instant::now(), time: None, image: Ok(Arc::new(i)) });
     }
 
     fn read(&self, path: &Path, name: &str) -> Result<Image, String> {

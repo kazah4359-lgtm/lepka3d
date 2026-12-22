@@ -1,5 +1,6 @@
 //! The graphics card without a window: frames go in as moments and come out as bytes.
 
+use super::clock::{Clock, STEPS};
 use super::{Gpu, limits, texture};
 use eframe::wgpu;
 use lepka_core::film::Moment;
@@ -7,6 +8,7 @@ use lepka_core::render::Stage;
 use lepka_core::tr;
 use lepka_core::world::Camera;
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 pub struct Card {
     device: wgpu::Device,
@@ -18,6 +20,8 @@ pub struct Card {
     /// Frames on their way back, the oldest first.
     coming: VecDeque<(wgpu::Buffer, wgpu::SubmissionIndex, (u32, u32))>,
     free: Vec<wgpu::Buffer>,
+    /// How long we stood waiting for the card.
+    pub waited: Duration,
 }
 
 /// This many frames may be on their way at once: the card never waits for us.
@@ -39,7 +43,8 @@ impl Card {
         let required_limits = limits(&adapter)?;
         let info = adapter.get_info();
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits, ..Default::default() })).map_err(|e| e.to_string())?;
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits, required_features: adapter.features() & Clock::NEEDS, ..Default::default() }))
+                .map_err(|e| e.to_string())?;
         Ok(Card {
             gpu: Gpu::new(&device, &queue),
             device,
@@ -48,6 +53,7 @@ impl Card {
             target: None,
             coming: VecDeque::new(),
             free: Vec::new(),
+            waited: Duration::ZERO,
         })
     }
 
@@ -83,10 +89,22 @@ impl Card {
         if self.coming.len() > AHEAD { self.take() } else { None }
     }
 
+    /// Draw a frame with the card's clock on and wait for it. Nothing when it has no clock.
+    pub fn timed(&mut self, moments: &[(Stage, Camera)], size: (u32, u32), rays: u32) -> Option<[f64; STEPS.len()]> {
+        while self.take().is_some() {}
+        self.gpu.clock = Clock::new(&self.device, &self.gpu.queue);
+        self.draw(moments, size, rays, 1);
+        while self.take().is_some() {}
+        let c = self.gpu.clock.take()?;
+        Some(c.read(&self.device, &self.gpu.queue))
+    }
+
     /// The oldest frame still on its way.
     pub fn take(&mut self) -> Option<Vec<[u8; 3]>> {
         let (b, at, (w, h)) = self.coming.pop_front()?;
+        let start = Instant::now();
         let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(at), timeout: None });
+        self.waited += start.elapsed();
         let row = (w * 4).next_multiple_of(256) as usize;
         let out = {
             let data = b.get_mapped_range(..).ok()?;

@@ -11,7 +11,7 @@ use crate::render::Lens;
 use crate::shelf::{Image, Level, MARGIN, unpack};
 use crate::world::{Camera, FlatDef, FlatKind, NO_PICTURE, Shadow, What, World};
 use bytemuck::{Pod, Zeroable};
-use glam::{Affine3A, DMat3, DVec3, Mat3, Vec2, Vec3, Vec4};
+use glam::{Affine3A, DMat3, DVec3, Mat3, Quat, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 use std::collections::HashMap;
 
@@ -642,6 +642,53 @@ fn pool(s: &Sheet, images: &[&Image], at: Vec2, color: Vec3) -> Vec4 {
     // thin broth is see-through where one looks straight into it
     let solid = all * (1.0 - 0.4 * fly * (1.0 - inside) * ((nz - 0.55) / 0.4).clamp(0.0, 1.0));
     c.clamp(Vec3::ZERO, Vec3::ONE).extend(1.0) * solid + Vec4::new(0.0, 0.0, 0.0, (1.0 - solid) * dark)
+}
+
+/// What the liquid of a pool does to something that swims in it.
+pub struct Swim {
+    /// How far it is carried, in radii of the vessel.
+    pub by: Vec2,
+    pub turn: Quat,
+    pub size: f32,
+    /// 1 on top .. less when a wave goes over it.
+    pub seen: f32,
+}
+
+/// `at` is where it lies in calm liquid, in radii of the vessel. It moves just as the
+/// picture of a pool moves there, but as one piece.
+pub fn swim(splash: &Image, t: f32, seed: f32, at: Vec2) -> Swim {
+    let still = Swim { by: Vec2::ZERO, turn: Quat::IDENTITY, size: 1.0, seen: 1.0 };
+    if t < 0.0 {
+        return still;
+    }
+    let rough = ramp(t / 0.05) * ramp((POOL_LONG - t) / 0.6);
+    let turn = Vec2::from_angle(seed * 2.4);
+    let w = Splash::new(splash, t);
+    // a piece is large: it feels the liquid all around it
+    let (mut lean, mut high, mut sum) = (Vec2::ZERO, 0.0, 0.0);
+    for k in 0..13 {
+        let p = at + Vec2::from_angle(k as f32 * 2.4) * (0.035 * (k as f32).sqrt());
+        let c = w.look(Vec2::new(p.x * turn.x + p.y * turn.y, p.y * turn.x - p.x * turn.y));
+        lean += Vec2::new(c.x * turn.x - c.y * turn.y, c.y * turn.x + c.x * turn.y);
+        high += c.z;
+        sum += c.w;
+    }
+    if sum < 1e-2 {
+        return still;
+    }
+    let (lean, high) = (lean / sum * rough, high / sum);
+    // not through the wall
+    let to = at + lean * (0.45 * high).min(0.5);
+    let to = to.clamp_length_max(at.length().max(0.86));
+    let slope = lean.length().min(0.9);
+    let axis = Vec3::new(-lean.y, lean.x, 0.0).normalize_or(Vec3::X);
+    let spin = 0.6 * (lean.x * at.y - lean.y * at.x);
+    Swim {
+        by: to - at,
+        turn: Quat::from_axis_angle(axis, 0.75 * slope.asin()) * Quat::from_rotation_z(spin),
+        size: 1.0 + 0.3 * ((high - 0.45) * rough).clamp(-0.3, 0.8),
+        seen: 1.0 - 0.85 * ramp((high - 0.75) / 0.45) * rough,
+    }
 }
 
 /// Two moments of the splash and how far it is from one to the other.

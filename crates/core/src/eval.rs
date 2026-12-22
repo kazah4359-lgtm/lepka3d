@@ -59,7 +59,9 @@ struct Eval<'a> {
     world: World,
     shelf: &'a crate::shelf::Shelf,
     /// Folders with pictures and what lies in them.
-    folders: HashMap<String, Vec<String>>,
+    folders: HashMap<String, std::sync::Arc<Vec<String>>>,
+    /// Where the pictures used so far are among those of the world.
+    taken: HashMap<String, u32>,
     t: f64,
     steps: u32,
     calls: u32,
@@ -92,7 +94,7 @@ pub fn eval(scene: &crate::Scene, t: f64, knobs: &HashMap<String, f64>) -> Res<W
         finish: Finish::default(),
         pictures: Vec::new(),
     };
-    let mut e = Eval { vars: Vec::new(), scopes: vec![0], knob_values: knobs, world, shelf: &scene.shelf, folders: HashMap::new(), t, steps: 0, calls: 0 };
+    let mut e = Eval { vars: Vec::new(), scopes: vec![0], knob_values: knobs, world, shelf: &scene.shelf, folders: HashMap::new(), taken: HashMap::new(), t, steps: 0, calls: 0 };
     for (n, v) in [
         ("t", t),
         ("loop", t / length),
@@ -479,9 +481,6 @@ impl<'a> Eval<'a> {
         }
         let mut what = what;
         if let What::Flat(f) = &mut what {
-            if f.kind == FlatKind::Pool {
-                f.tint = tint;
-            }
             if f.kind == FlatKind::Picture {
                 (f.tint, f.p) = (tint, bright);
                 f.seed = blur;
@@ -572,7 +571,7 @@ impl<'a> Eval<'a> {
     fn build(&mut self, n: &'a Node, ctx: Ctx, round: &mut f32) -> Res<Option<What>> {
         let kind = n.kind.as_str();
         let sp = n.kind_span;
-        if n.body.is_some() && KINDS.contains(&kind) && !matches!(kind, "group" | "clay") {
+        if n.body.is_some() && KINDS.contains(&kind) && !matches!(kind, "group" | "clay" | "pool") {
             return Err(Diag::help(
                 sp,
                 tr!("у `{}` не может быть блока {{ }}", "`{}` cannot have a {{ }} block", kind),
@@ -811,8 +810,44 @@ impl<'a> Eval<'a> {
                 let mut what = flat_def(FlatKind::Pool, w, w, t, self.num_of(&a[3], 0.0)?, self.shown(crate::shelf::Image::splash()))?;
                 if let Some(What::Flat(f)) = &mut what {
                     f.over = over;
+                    f.tint = n.props.iter().any(|p| p.name == "color").then_some(ctx.mat.color);
                 }
-                Ok(what)
+                let (Some(What::Flat(f)), Some(body)) = (&what, &n.body) else { return Ok(what) };
+                // what swims in it stays whole: the liquid carries it, but does not bend it
+                let (f, splash) = (*f, self.world.pictures[f.tex as usize].clone());
+                let kids = self.scoped(body, ctx, Vec::new())?;
+                for &k in &kids {
+                    let it = &mut self.world.items[k as usize];
+                    let own = Vec3::from(it.place.translation);
+                    let s = crate::sheet::swim(&splash, f.p, f.seed, own.truncate() / r as f32);
+                    let to = own + (s.by * r as f32).extend(0.0);
+                    it.place = Affine3A::from_translation(to) * Affine3A::from_quat(s.turn) * Affine3A::from_scale(Vec3::splat(s.size)) * Affine3A::from_translation(-own) * it.place;
+                    it.scale *= s.size;
+                    it.air.opacity *= s.seen;
+                }
+                let liquid = Item {
+                    op: Op::Add,
+                    soft: 0.0,
+                    place: Affine3A::IDENTITY,
+                    scale: 1.0,
+                    what: What::Flat(f),
+                    round: 0.0,
+                    shell: 0.0,
+                    bump: [0.0; 2],
+                    twist: 0.0,
+                    bend: 0.0,
+                    mat: ctx.mat,
+                    air: Air::default(),
+                    label: None,
+                    kind: kind.into(),
+                    span: n.span,
+                    parent: None,
+                    inner: true,
+                    lump: false,
+                };
+                let mut all = vec![self.push(liquid, n.span)?];
+                all.extend(kids);
+                Ok(Some(What::Group(all)))
             }
             "light" | "spark" => {
                 let a = self.named(kind, &n.args, &["r"], 1, sp)?;
@@ -881,17 +916,23 @@ impl<'a> Eval<'a> {
             let s = v.as_ref().map_or(Span { start: 0, end: 0 }, |v| v.1);
             return Err(Diag::help(s, tr!("здесь нужно имя файла в кавычках", "expected a file name in quotes"), "picture(\"soup.png\")".into()));
         };
-        let mut name = name.to_string();
+        let mut name: &str = name;
+        let list;
         if name.ends_with('/') || frame.is_some() {
-            if !self.folders.contains_key(&name) {
-                let list = self.shelf.folder(&name).map_err(|e| Diag::help(*sp, tr!("не открылась папка {}", "cannot open the folder {}", name), e))?;
-                self.folders.insert(name.clone(), list);
+            if !self.folders.contains_key(name) {
+                let list = self.shelf.folder(name).map_err(|e| Diag::help(*sp, tr!("не открылась папка {}", "cannot open the folder {}", name), e))?;
+                self.folders.insert(name.into(), list);
             }
-            let list = &self.folders[&name];
-            name = list[(frame.unwrap_or(0.0).floor() as i64).rem_euclid(list.len() as i64) as usize].clone();
+            list = self.folders[name].clone();
+            name = &list[(frame.unwrap_or(0.0).floor() as i64).rem_euclid(list.len() as i64) as usize];
         }
-        let img = self.shelf.get(&name).map_err(|e| Diag::help(*sp, tr!("не открылась картинка {}", "cannot open the picture {}", name), e))?;
-        Ok(self.shown(img))
+        if let Some(i) = self.taken.get(name) {
+            return Ok(*i);
+        }
+        let img = self.shelf.get(name).map_err(|e| Diag::help(*sp, tr!("не открылась картинка {}", "cannot open the picture {}", name), e))?;
+        let i = self.shown(img);
+        self.taken.insert(name.into(), i);
+        Ok(i)
     }
 
     /// The place of a picture among those of the scene.
