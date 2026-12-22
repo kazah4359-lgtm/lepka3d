@@ -1,2 +1,85 @@
 # lepka3d
-Text to 3D-printable model: describe a part, get STL/STEP (work in progress)
+
+**3D-движок, с которым разговаривают.** Говоришь словами, что слепить, агент пишет короткий файл, а движок сразу показывает живую сцену. Дальше меняешь её словами или мышкой.
+
+*[In English below](#in-english)*
+
+![Танцующий пельмень](docs/img/pelmen.png)
+
+Геометрия, рендер и язык сцен написаны здесь с нуля, на Rust. Внутри нет Блендера, Open CASCADE или другого готового ядра.
+
+## Чем он не похож на другие
+
+- **Тело это глина, а не сетка.** Персонаж считается заново в каждом кадре, поэтому суставы не рвутся и не мнутся. Не нужны развёртка, кости с весами и ретопология.
+- **Двигаешь ладонь, локоть сгибается сам.** Руки и ноги заданы двумя точками, а сустав движок находит сам.
+- **Любое число может зависеть от времени.** Движение живёт в том же файле, что и форма.
+- **Файл и окно это одно и то же.** Потянул глаз мышкой, и в тексте поменялось именно это число. Формулы и комментарии остаются.
+- **Движок рассказывает агенту, что не так.** «Глаз не видно: он целиком внутри головы, строка 12». Агент чинит сам, не дожидаясь тебя.
+
+| | |
+|---|---|
+| ![Робот-бариста](docs/img/barista.png) | ![Дракончик](docs/img/walk.png) |
+| Эту сцену свежий агент сделал по одной фразе | Шагает: ступни ведут, колени сгибаются сами |
+
+## Запустить у себя
+
+Нужен [Rust](https://rustup.rs) 1.95 или новее. Для роликов в `.mp4` ещё нужен ffmpeg.
+
+```
+git clone https://github.com/kazah4359-lgtm/lepka3d
+cd lepka3d
+cargo install --path crates/app
+lepka view examples/pelmen.lepka
+```
+
+Своя сцена:
+
+```
+lepka new кот
+lepka view кот.lepka
+```
+
+В окне есть поле «Скажи, что сделать». Оно запускает [Claude Code](https://code.claude.com/docs), если он установлен. Можно и по-другому: открыть `claude` в папке со сценой, `lepka new` уже положил туда инструкцию для него.
+
+| Команда | Что делает |
+|---|---|
+| `lepka view кот.lepka` | живое окно |
+| `lepka look кот.lepka` | картинки со всех сторон и отчёт словами |
+| `lepka shot кот.lepka --fine 64` | картинка с честным светом |
+| `lepka movie кот.lepka -o кот.mp4` | ролик |
+| `lepka mesh кот.lepka -o кот.glb` | сетка для игр и Блендера, ещё `.obj` и `.stl` |
+| `lepka guide` | весь язык сцен |
+
+Мышь в окне: щелчок выбирает часть, второй щелчок берёт деталь внутри неё, выбранное можно тащить (с Shift по земле). Пустое место крутит вид, колесо приближает. Пробел останавливает, Ctrl+Z отменяет.
+
+## Где проверено
+
+Полностью на Linux: команды, окно и рисование на программной видеокарте. На Windows и macOS код собирается и проходит проверки на GitHub, но окно там руками ещё никто не открывал. На настоящей видеокарте скорость пока не измеряли.
+
+## Чего пока не умеет
+
+Это первая версия, и до Блендера ей далеко:
+
+- нет прозрачности: стекла, дыма, воды;
+- нет текстур из картинок, есть цвета, материалы и раскраска формой;
+- нельзя открыть чужую модель: только то, что написано на языке сцен;
+- нет физики ткани, волос и жидкости;
+- сетка выгружается одним кадром, без анимации и без развёртки;
+- честный свет считает процессор: картинка 1280x720 занимает от полминуты до нескольких минут;
+- шрифт один, свой, из глины.
+
+Как всё устроено и почему: [docs/DESIGN.md](docs/DESIGN.md). Агентам: [AGENTS.md](AGENTS.md).
+
+## In English
+
+lepka3d is a 3D engine you talk to. An agent writes a short text file, the engine shows it live, and you change it by words or by hand. The geometry core, the renderer and the scene language are written from scratch in Rust, with no Blender or CAD kernel inside.
+
+Bodies are clay (implicit surfaces), computed anew for every frame, so characters move without rigging, weights or topology. Any number can depend on time. Dragging a part rewrites that very number in the file. The engine reports in words what looks wrong, with the line, so an agent can check its own work without a screen.
+
+```
+cargo install --path crates/app
+lepka view examples/pelmen.lepka
+lepka guide
+```
+
+Messages follow the system language; `LEPKA_LANG=en` forces English. It is an early version: no transparency, image textures, model import or cloth yet. See [docs/DESIGN.md](docs/DESIGN.md) and [AGENTS.md](AGENTS.md).

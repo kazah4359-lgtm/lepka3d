@@ -1,0 +1,18 @@
+// Новая сцена. Измени что угодно и сохрани: окно покажет сразу.
+// A new scene. Change anything and save.
+
+camera((2.2, 2.4, 6.5), look=(0, 1.1, 0), lens=50)
+length(3)
+
+knob belly = 1 from 0.7 to 1.4 "Живот"
+
+let skin = mat(#7cc6a4, rough=0.6)
+let hop = bounce(loop * 3)
+
+hero: clay(0.2) at (0, hop * 0.4, 0) color skin {
+  body: egg(0.75 * belly, 0.85, 0.7 * belly) at (0, 1, 0)
+  arm: arm((0.6, 1.3, 0), (1.15, 1.1 + hop * 0.6, 0.35), 0.9, 0.14, 0.12, bend=(0, -1, 0)) mirror x
+  leg: arm((0.3, 0.5, 0), (0.35, 0.12 - hop * 0.15, 0.05), 0.55, 0.16, 0.17) mirror x
+  paint egg(0.45, 0.5, 0.4) at (0, 0.95, 0.5 * belly) color #fff4d6 soft 0.06
+}
+eyes: ball(0.1) at (0.24, 1.35 + hop * 0.4, 0.55 * belly) mirror x color #20242c rough 0.15
