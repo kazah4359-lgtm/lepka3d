@@ -17,7 +17,7 @@ let drop = after(3.4)              // something falls into the soup
 let jolt = 9 * fade(hit, 9)
 shake((jolt * sin(hit * 4700), jolt * cos(hit * 4100)), 1 + 0.02 * fade(hit, 8))
 shock(price_at, when(hit > 0, 1100 * hit, 0), 40, 12 * fade(hit, 3))
-ripple(bowl_at, 146, 0.25 + 1.4 * fade(drop, 1.4), loop * 6)
+ripple(bowl_at, 146, 0.25 + 0.45 * fade(drop, 1.4), loop * 6)
 
 // ------------------------------------------------------------------- backdrop
 light(520) at bowl_at color #ffb24a opacity 0.35

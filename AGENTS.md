@@ -111,6 +111,8 @@ examples               scenes; a test keeps them free of remarks (not `kit`, tho
   and 1.6 times less for `ad/soup`; not measured on a real one yet.
   macOS and weaker cards have not been tried, and the window has not been opened
   there by hand.
+- `ripple` bends everything over its circle, also what flies above it: keep it below
+  0.5 while something does.
 - Clips on four cores without a card: `pelmen` at 960x540, 120 frames, 66 s with
   motion blur, 45 s with `--sharp`. A heavy ad frame at 480x1520 takes about 2 s.
 - Mesa's software driver (25.2) crashes in shader loops that no dot of a group

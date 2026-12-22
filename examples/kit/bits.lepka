@@ -1,12 +1,12 @@
 // Small food that flies about, turning: 24 frames are one full turn.
 // lepka movie bits.lepka --clear --sharp --set kind=0 -o carrot/
-//   kind: 0 carrot, 1 spring onion, 2 radish cube, 3 bread cube, 4 cheese cube, 5 pea
+//   kind: 0 carrot, 1 spring onion, 2 radish cube, 3 bread cube, 4 cheese cube, 5 pea, 6 white onion ring
 screen(120, 120)
 length(24)
 fps(1)
 sky(#ffffff, #d8ccbf, 1.25)
 sun((-0.5, 0.9, 0.9), #fff4de, 1.9, soft=0.2)
-knob kind = 0 from 0 to 5 "Kind"
+knob kind = 0 from 0 to 6 "Kind"
 let a = 360 * loop
 
 piece: group at (60, 60, 0) turn (a, 24, 18) {
@@ -29,5 +29,12 @@ piece: group at (60, 60, 0) turn (a, 24, 18) {
   if kind == 2 { box(46, 44, 48) round 5 bump (0.5, 0.05) color mat(#d81f35, rough=0.35) }
   if kind == 3 { box(48, 44, 46) round 6 bump (1.8, 0.09) color mat(#f3dcb8, rough=0.85) }
   if kind == 4 { box(50, 42, 46) round 4 color mat(#f7b23c, rough=0.4) }
+  if kind == 6 {
+    // a slice of a bulb: thin, not quite round
+    group turn (0, 30, 0) size (1, 0.86, 1) {
+      ring(42, 4.2) size (1, 2, 1) color mat(#f6f3ea, rough=0.3)
+      ring(45.5, 1.4) size (1, 2.2, 1) color mat(#e6d3e2, rough=0.3)
+    }
+  }
   if kind == 5 { ball(24) color mat(#79bd35, rough=0.28) ball(3) at (0, 24, 0) color #4f8f22 }
 }
