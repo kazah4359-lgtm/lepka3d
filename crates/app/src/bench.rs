@@ -1,9 +1,10 @@
 //! `lepka bench`: how fast this computer makes clips, measured on a real one.
 
 use crate::gpu::card::Card;
-use crate::movie::{Plan, by_card, by_processor};
+use crate::movie::{Plan, by_card, by_processor, ready};
 use crate::{Done, Opened, Opts};
 use lepka_core::{Scene, tr};
+use rayon::prelude::*;
 use std::time::Instant;
 
 const SAMPLE: &str = include_str!("../../../examples/pelmen.lepka");
@@ -69,6 +70,11 @@ pub fn bench(o: &Opts) -> Done {
     })?;
     let a_frame = t.elapsed().as_secs_f64() / n as f64;
     line(&card.name.clone(), a_frame);
+    // which of the two has to wait for the other
+    let t = Instant::now();
+    let group = p.frames.min(8);
+    (0..group).into_par_iter().try_for_each(|k| ready(&p, k * p.frames / group, true).map(|_| ()))?;
+    println!("{}", tr!("Из них подготовка кадра процессором: {:.4} с", "Of that, the processor prepares a frame in {:.4} s", t.elapsed().as_secs_f64() / group as f64));
     if !card.real {
         println!("{}", tr!("Это не видеокарта, а программа вместо неё: такой замер ничего не говорит о картах.", "This is a program in place of a graphics card: the number says nothing about real ones."));
     } else if let Some(slow) = slow {

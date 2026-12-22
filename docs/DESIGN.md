@@ -61,11 +61,16 @@ and pictures agree dot by dot, and nothing is compiled when the scene changes.
 
 ### Several moments in one frame
 
-Blur of motion is honest: a frame is up to 16 moments added up. The card draws
-each in full. The processor saves work where nobody can see it: what stays still
-is drawn once, solids are asked again only along edges and where they move, by
-narrow beams of rays that prune the program for themselves, and the light on them
-comes from the first moment.
+Blur of motion is honest: a frame is up to 16 moments added up. Work is saved where
+nobody can see it: what stays still is drawn once, solids are asked again only along
+edges and where they move, and the light on them comes from the first moment. The
+processor finds its way by narrow beams of rays that prune the program for
+themselves.
+
+The card does the same in its own way. `mark.wgsl` finds the edges in the first
+moment and widens them by how far each thing goes; `again.wgsl` sends rays only
+there. Flat things that stay are drawn once: the farthest ones together with the
+solids, others between moving things as layers (`Runs` in `gpu/mod.rs`).
 
 ### Clear things
 
@@ -74,6 +79,33 @@ leaves the body a little aside, by how thick the body is there and how much its
 surface leans, and goes on; flat things in between are looked up from the same place
 aside. That is a lens in one step rather than real refraction, and it costs one more
 ray only where something is clear.
+
+### Steam
+
+Noise that is bent and scrolled never looks like steam for long. `examples/bake_steam.rs`
+solves the flow of hot air in a plane once and keeps 96 moments of it that repeat
+without a seam. A dot of `steam` reads two of them, which is cheaper than the noise was.
+
+### Liquid
+
+A splash made of drops never looks like one: what sells it is the sheet that rises,
+tears and falls back. `examples/bake_splash.rs` solves it once. About 1.4 million particles
+in a round vessel push each other through a grid (FLIP), one large drop and six small
+ones fall in, and a camera above writes down 64 moments: which way the surface leans,
+how high it is and where there is any. That is 2.7 MB in the program and two minutes
+on four cores.
+
+`pool` dresses those moments. The picture of the soup is looked up where the leaning
+surface would show it, beyond the rim it is mirrored, thin liquid takes the colour
+of the broth and lets some of the table through, and lamps are white only where the
+surface throws them at the camera. So any photograph of soup can be splashed, on
+the processor and on the card alike.
+
+### See-through pictures
+
+`--clear` draws every frame twice, on black and on white. The difference says how much
+shows through, for edges, smoke and clear things alike, and laid over black or white
+the result is exact.
 
 ### Pictures
 

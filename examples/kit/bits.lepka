@@ -1,0 +1,39 @@
+// Small food that flies about, turning: 24 frames are one full turn.
+// lepka movie bits.lepka --clear --sharp --set kind=0 -o carrot/
+//   kind: 0 carrot, 1 spring onion, 2 radish cube, 3 bread cube, 4 cheese cube, 5 pea, 6 white onion ring
+screen(120, 120)
+length(24)
+fps(1)
+sky(#ffffff, #d8ccbf, 1.25)
+sun((-0.5, 0.9, 0.9), #fff4de, 1.9, soft=0.2)
+knob kind = 0 from 0 to 6 "Kind"
+let a = 360 * loop
+
+piece: group at (60, 60, 0) turn (a, 24, 18) {
+  if kind == 0 {
+    // a strip cut from a carrot: sharp edges, a little bent and twisted
+    group turn (0, 0, 90) {
+      box(12, 88, 7) round 1 bump (0.35, 0.12) twist 0.5 bend 0.55 color mat(#d85c00, rough=0.5)
+    }
+  }
+  if kind == 1 {
+    // a slice of a green onion: two thin rings, one in the other, pale inside
+    group turn (0, 34, 0) size (1, 0.9, 1) {
+      ring(27, 2.6) size (1, 3, 1) color mat(#4f8a1c, rough=0.25)
+      ring(24.4, 1.7) size (1, 4.2, 1) color mat(#b7cf72, rough=0.3)
+      ring(15, 1.8) at (3, 0, 2) size (1, 4, 0.9) color mat(#a3c455, rough=0.28)
+      ring(13.2, 1.1) at (3, 0, 2) size (1, 5, 0.9) color mat(#dde6ac, rough=0.3)
+    }
+  }
+  if kind == 2 { box(46, 44, 48) round 5 bump (0.5, 0.05) color mat(#d81f35, rough=0.35) }
+  if kind == 3 { box(48, 44, 46) round 6 bump (1.8, 0.09) color mat(#f3dcb8, rough=0.85) }
+  if kind == 4 { box(50, 42, 46) round 4 color mat(#f7b23c, rough=0.4) }
+  if kind == 6 {
+    // a slice of a bulb: thin, not quite round
+    group turn (0, 30, 0) size (1, 0.86, 1) {
+      ring(42, 4.2) size (1, 2, 1) color mat(#f6f3ea, rough=0.3)
+      ring(45.5, 1.4) size (1, 2.2, 1) color mat(#e6d3e2, rough=0.3)
+    }
+  }
+  if kind == 5 { ball(24) color mat(#79bd35, rough=0.28) ball(3) at (0, 24, 0) color #4f8f22 }
+}

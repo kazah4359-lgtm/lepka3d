@@ -36,11 +36,21 @@ apart, and few parts melted with `clay(0.1)` to `clay(0.2)`.
 
 For a flat ad start with `screen(width, height)`: one unit is one dot, the text's
 order is the order of layers. `examples/ad/soup.lepka` in the engine's repository
-shows pictures, steam, a splash and a blow.
+shows pictures, steam, soup that splashes over the rim and a blow.
 
 - The person's logo, texts and prices are theirs: put them in as given, change nothing.
 - `lepka look` shows eight moments of the ad side by side. Check a fast place with
   `lepka movie ad.lepka -o part.mp4 --part 1-1.6` before the whole clip.
+- Small things that fly in crowds (greens, cubes, confetti with detail): model one, turn it,
+  draw it once with `lepka movie bit.lepka --clear --sharp -o bit/`, then scatter it with
+  `picture("bit/", 60, frame=...)`. A few near the camera, larger and with `blur 4`, give depth.
+  `examples/kit` has dill, carrot, cubes and peas made this way.
+- Soup, tea, sauce: cut the liquid out of the photo as a square around the inside of the
+  bowl and lay `pool(r, after(3), "soup.png")` over it at the moment something lands. Give
+  `color` a brighter shade of the broth. That is worth more than any drops made by hand.
+- Food stays visible: twenty flying pieces are enough, steam at `opacity 0.6` to `1`.
+- What flies should be cut food with edges (strips, cubes, rings), not round and smooth: that
+  looks like plastic. Start the pieces all over the plate, not in one point.
 - What sells: one thing at a time, a price that lands with `shake` and `shock`, a
   second or two of rest after it, and letters nobody covers.
 - The end must meet the beginning: take everything from `loop` and `after`.

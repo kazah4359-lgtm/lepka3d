@@ -75,6 +75,8 @@ pub enum FlatKind {
     Hoop = 6,
     /// The shadow of a picture. Not written by hand: `shadow` makes it.
     Shade = 7,
+    /// Liquid in a round vessel after a blow. p = seconds since then, less than 0 when it is calm.
+    Pool = 8,
 }
 
 impl FlatKind {
@@ -84,6 +86,8 @@ impl FlatKind {
     }
 }
 
+pub const NO_PICTURE: u32 = u32::MAX;
+
 #[derive(Clone, Copy, Debug)]
 pub struct FlatDef {
     pub kind: FlatKind,
@@ -92,6 +96,8 @@ pub struct FlatDef {
     pub seed: f32,
     /// Which of `World::pictures`.
     pub tex: u32,
+    /// Another one: what the liquid of a pool looks like. `NO_PICTURE` for one plain colour.
+    pub over: u32,
     /// Colour a picture is multiplied with, if any.
     pub tint: Option<Vec3>,
 }
@@ -233,6 +239,8 @@ pub struct Finish {
     pub halo_size: f32,
     /// The share of a frame's time the shutter is open.
     pub shutter: f32,
+    /// Instead of the sky: all black or all white, to find out what is see-through.
+    pub bare: Option<f32>,
 }
 
 impl Default for Finish {
@@ -244,6 +252,7 @@ impl Default for Finish {
             halo: 1.0,
             halo_size: 0.2,
             shutter: 0.5,
+            bare: None,
         }
     }
 }
@@ -277,6 +286,12 @@ pub struct World {
 }
 
 impl World {
+    /// A scene for a screen has a backdrop, not a sky: its colours come out as they
+    /// are written, the first one along the top edge, the second along the bottom.
+    pub fn backdrop(&self) -> bool {
+        self.finish.size.is_some() && self.ground.is_none()
+    }
+
     /// The nearest thing a person wrote by hand, for an item the engine may have built.
     pub fn written(&self, mut i: u32) -> u32 {
         while self.items[i as usize].inner {

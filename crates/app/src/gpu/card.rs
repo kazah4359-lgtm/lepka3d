@@ -2,7 +2,7 @@
 
 use super::{Gpu, limits, texture};
 use eframe::wgpu;
-use lepka_core::film::jitter;
+use lepka_core::film::Moment;
 use lepka_core::render::Stage;
 use lepka_core::tr;
 use lepka_core::world::Camera;
@@ -53,17 +53,8 @@ impl Card {
 
     /// Start drawing a frame. Gives back the oldest one when enough are on their way.
     pub fn draw(&mut self, moments: &[(Stage, Camera)], (w, h): (u32, u32), rays: u32, seed: u32) -> Option<Vec<[u8; 3]>> {
-        let n = (moments.len() as u32).max(rays).max(1);
-        let mut loaded = usize::MAX;
-        for k in 0..n {
-            let i = k as usize * moments.len() / n as usize;
-            let (stage, cam) = &moments[i];
-            if i != loaded {
-                self.gpu.load(stage, &|_| false);
-                loaded = i;
-            }
-            self.gpu.moment(stage, cam, (w, h), jitter(k), 1.0 / n as f32, k == 0);
-        }
+        let list: Vec<Moment> = moments.iter().map(|(stage, cam)| Moment { stage, cam: *cam }).collect();
+        self.gpu.moments(&list, (w, h), rays, false);
         if self.target.as_ref().is_none_or(|t| (t.width(), t.height()) != (w, h)) {
             self.target = Some(texture(&self.device, w, h));
         }
@@ -115,7 +106,7 @@ impl Card {
 mod tests {
     use super::*;
     use lepka_core::Scene;
-    use lepka_core::film::{Moment, frame};
+    use lepka_core::film::frame;
     use lepka_core::render::Picture;
     use lepka_core::shelf::Image;
     use std::collections::HashMap;
@@ -137,6 +128,9 @@ mod tests {
             })
             .collect();
         scene.shelf.put("round.png", Image::new(64, 64, &rgba));
+        let other = |f: &dyn Fn(usize, usize) -> [u8; 4]| (0..50 * 40).flat_map(|i| f(i % 50, i / 50)).collect::<Vec<u8>>();
+        scene.shelf.put("stripes.png", Image::new(50, 40, &other(&|x, _| if x / 5 % 2 == 0 { [40, 190, 90, 255] } else { [20, 30, 120, 255] })));
+        scene.shelf.put("spots.png", Image::new(50, 40, &other(&|x, y| if (x / 6 + y / 6) % 2 == 0 { [250, 180, 30, 255] } else { [190, 60, 10, 255] })));
         let worlds: Vec<_> = times.iter().map(|t| scene.at(*t, &HashMap::new()).unwrap()).collect();
         let cam = worlds[0].camera.unwrap();
         let stages: Vec<(Stage, Camera)> = Stage::moments(worlds, 32, true).into_iter().map(|s| (s, cam)).collect();
@@ -194,6 +188,8 @@ mod tests {
             picture(\"round.png\") at (60, 180, 0) shadow [6, -8, 5, 0.6]
             picture(\"round.png\", 97) at (150, 170, 0) turn (0, 30, 20) shine (0.4, 0.08, 0.9)
             picture(\"round.png\", 29) at (230, 190, 40) opacity 0.7 bright 1.2
+            picture(\"round.png\", 70) at (280, 60, 0) turn (0, 0, 30) blur 4 shadow [4, -4, 3, 0.5]
+            steam(120, 150, 0.63, 5) at (60, 90, 0) opacity 0.9
             card(60, 30) round 8 at (60, 60, 0) color #3c8 shadow [4, -6, 6, 0.5] turn (0, 0, 12)
             ball(24) at (150, 70, 20) color #e84
             ball(26) at (75, 165, 40) color mat(#ffc040, rough=0.08, clear=0.7)
@@ -201,6 +197,9 @@ mod tests {
             puff(40, 3) at (165, 60, 25) color #dde opacity 0.8
             steam(80, 120, 0.37, 2) at (250, 110, 0) color #fff opacity 0.9
             light(50) at (60, 60, 0) color #fc6 opacity 0.6
+            pool(38, 0.45, \"round.png\", 1) at (110, 60, 5) turn (0, 0, 25)
+            pool(26, 0.7) at (255, 180, 5) color #c33
+            pool(18, -1, \"round.png\") at (30, 30, 5)
             spark(30) at (290, 210, 0) color #ff8 glow 1
             hoop(60, 5) at (160, 120, 0) color #48f glow 0.6
         ";
@@ -219,7 +218,33 @@ mod tests {
             clay(6) { ball(20) at (200, 60 + 700 * t, 10) color #3cf ball(14) at (226, 60 + 500 * t, 10) color #fc3 }
             box(30, 30, 30) at (110, 150, 30) turn (20, 30, 1200 * t) color #c4a
         ";
-        // the core draws only what moves again, and takes the light from the first moment
         same("moving", src, &[0.0, 0.005, 0.01, 0.015], (320, 200), 0.03);
+        // what stays lies in layers between what moves; metal and clear things among it
+        let src = "
+            screen(320, 200)
+            length(1)
+            sky(#6a1020, #200408)
+            light(120) at (160, 100, 0) color #fa5
+            card(400, 30) at (160, 40 + 400 * t, 0) color #48c
+            picture(\"round.png\", 150) at (90, 100, 0)
+            steam(200, 200, 0.3, 2) at (120, 90, 0) opacity 0.8
+            picture(\"round.png\", 120) at (240, 110, 0) opacity 0.8
+            card(20, 260) at (160, 100, 0) turn (0, 0, 900 * t) color #fd3 opacity 0.6
+            ball(26) at (250, 60, 30) color mat(#ffc23a, rough=0.2, metal=1)
+            ball(30) at (70 + 300 * t, 150, 40) color mat(#cfe8ff, rough=0.06, clear=0.9)
+            box(30, 30, 30) at (160, 160, 20) turn (20, 30, 900 * t) color mat(#ccd, rough=0.3, metal=1)
+        ";
+        same("layers", src, &[0.0, 0.005, 0.01, 0.015], (320, 200), 0.03);
+        // pictures that turn up between the moments of a frame, as those of a folder do
+        let src = "
+            screen(320, 200)
+            length(1)
+            sky(#456, #234)
+            picture(\"round.png\", 90) at (60 + 500 * t, 60, 0)
+            if t > 0.004 { picture(\"stripes.png\", 80) at (160 + 500 * t, 60, 0) }
+            if t > 0.008 { picture(\"spots.png\", 80) at (240, 60 + 500 * t, 0) steam(120, 120, 0.4) at (60, 140, 0) }
+            pool(30, 0.4 + t, \"spots.png\") at (230, 140, 0)
+        ";
+        same("arriving", src, &[0.0, 0.005, 0.01, 0.015], (320, 200), 0.03);
     }
 }

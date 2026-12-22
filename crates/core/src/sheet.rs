@@ -9,14 +9,14 @@ use crate::film::{Dot, encode};
 use crate::field::noise1;
 use crate::render::Lens;
 use crate::shelf::{Image, Level, MARGIN, unpack};
-use crate::world::{Camera, FlatDef, FlatKind, Shadow, What, World};
+use crate::world::{Camera, FlatDef, FlatKind, NO_PICTURE, Shadow, What, World};
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, DMat3, DVec3, Mat3, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 use std::collections::HashMap;
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct Sheet {
     /// Dot of the picture (x, y, 1) to the sheet's own place, all divided by the
     /// last row; one over that is the depth.
@@ -40,7 +40,9 @@ pub struct Sheet {
     /// Which of `World::pictures`.
     pub tex: u32,
     pub item: u32,
-    pub pad: [u32; 2],
+    /// Another picture, for a pool. Or `NO_PICTURE`.
+    pub over: u32,
+    pub pad: u32,
 }
 
 /// The sheets of a scene as this camera sees them, the farthest first.
@@ -120,6 +122,7 @@ impl Build<'_> {
                 let color = match (f.kind, f.tint) {
                     (FlatKind::Picture, None) => Vec3::ONE,
                     (FlatKind::Picture, Some(c)) => encode(c),
+                    (FlatKind::Pool, None) if f.over != NO_PICTURE => mean(&self.world.pictures[f.over as usize]),
                     _ => encode(it.mat.color),
                 };
                 self.flat(i, f, &place, color, opacity, it.mat.glow, it.air.shine);
@@ -176,6 +179,7 @@ impl Build<'_> {
         }
         let mut half = f.half;
         let mut level = 0.0;
+        let mut dim = 0.0f32;
         let mut p = f.p;
         if f.kind == FlatKind::Shade {
             // a level is blurred by its own amount and has a margin around the outline
@@ -185,6 +189,12 @@ impl Build<'_> {
             let more = MARGIN as f32 * level.ceil().exp2() / per;
             half += Vec2::splat(more);
             p = 0.0;
+        } else if f.kind == FlatKind::Picture && f.seed > 0.0 {
+            // a smaller size of the picture, drawn smoothly, is a blurred one
+            let img = &self.world.pictures[f.tex as usize];
+            let per = img.w as f32 / (2.0 * f.half.x);
+            dim = (f.seed * per / BLUR).max(1.0).log2().min(img.levels.len() as f32 - 1.0);
+            half += Vec2::splat(2.5 * dim.ceil().exp2() / per);
         } else if f.kind == FlatKind::Card && f.seed > 0.0 {
             half += Vec2::splat(f.seed * 2.5);
         }
@@ -222,6 +232,14 @@ impl Build<'_> {
             let per = (pitch[0] * img.w as f32 / (2.0 * f.half.x)).max(pitch[1] * img.h as f32 / (2.0 * f.half.y));
             // a little sharper than the rule says: motion blurs enough
             level = (per * 0.8).max(1.0).log2().min(img.levels.len() as f32 - 1.0);
+            if f.seed > 0.0 {
+                level = level.max(dim);
+            }
+        }
+        if f.kind == FlatKind::Pool && f.over != NO_PICTURE {
+            let img = &self.world.pictures[f.over as usize];
+            let per = pitch[0].max(pitch[1]) * img.w as f32 * POOL_REACH / (2.0 * f.half.x);
+            level = (per * 0.8).max(1.0).log2().min(img.levels.len() as f32 - 1.0);
         }
         self.out.push((
             o.z,
@@ -239,7 +257,8 @@ impl Build<'_> {
                 kind: f.kind as u32,
                 tex: f.tex,
                 item: i,
-                pad: [0; 2],
+                over: f.over,
+                pad: 0,
             },
         ));
     }
@@ -270,12 +289,14 @@ pub fn look(s: &Sheet, images: &[&Image], x: f32, y: f32, far: f32) -> Film {
     let cut = f32::from(far > depth);
     match s.kind {
         0 => {
-            let cover = edge(hx - u.abs(), s.pitch[0]) * edge(hy - v.abs(), s.pitch[1]) * cut * solid;
+            let dim = s.seed > 0.0;
+            let cover = if dim { cut * solid } else { edge(hx - u.abs(), s.pitch[0]) * edge(hy - v.abs(), s.pitch[1]) * cut * solid };
             if cover <= 0.0 {
                 return CLEAR;
             }
             let img = images[s.tex as usize];
-            let mut c = picture(img, &img.levels, 0.0, (u / hx + 1.0) * 0.5, (1.0 - v / hy) * 0.5, s.level);
+            let (x, y) = ((u / hx + 1.0) * 0.5, (1.0 - v / hy) * 0.5);
+            let mut c = if dim { dimmed(img, x, y, s.level) } else { picture(img, &img.levels, 0.0, x, y, s.level) };
             if s.shine[2] > 0.0 && c.w > 0.0 {
                 // the band leans, a narrow one runs behind the wide one; dark places stay dark
                 let at = (u + v * 0.45) / hx * 0.5 + 0.5;
@@ -316,7 +337,7 @@ pub fn look(s: &Sheet, images: &[&Image], x: f32, y: f32, far: f32) -> Film {
             Film { c: ((color * lit).min(Vec3::ONE) * solid).extend(solid), light: s.glow }
         }
         3 => {
-            solid *= steam(u / hx, v / hy * 0.5 + 0.5, hy / hx, s.p, s.seed) * soft_cut(far, depth, hx * 0.5);
+            solid *= steam(images[s.tex as usize], (u / hx + 1.0) * 0.5, (1.0 - v / hy) * 0.5, s.p, s.seed) * soft_cut(far, depth, hx * 0.5);
             Film { c: (color * solid).extend(solid), light: s.glow }
         }
         4 => {
@@ -339,6 +360,10 @@ pub fn look(s: &Sheet, images: &[&Image], x: f32, y: f32, far: f32) -> Film {
             let k = if d > 0.0 { (-d * d * 2.0).exp() } else { (-d * d * 2.0).exp() * 0.65 + (d * 0.45).exp() * 0.35 };
             solid *= k * cut;
             Film { c: (color * solid).extend(0.0), light: s.glow }
+        }
+        8 => {
+            let c = pool(s, images, Vec2::new(u, v), color);
+            Film { c: c * (solid * cut), light: s.glow }
         }
         _ => {
             let img = images[s.tex as usize];
@@ -372,6 +397,40 @@ fn picture(img: &Image, levels: &[Level], margin: f32, x: f32, y: f32, level: f3
     };
     let a = at(k as usize);
     if f < 0.004 { a } else { a.lerp(at(k as usize + 1), f) }
+}
+
+/// How far one step of a picture is blurred by `dimmed`, in dots of that size.
+const BLUR: f32 = 0.645;
+
+/// The same without anything sharp in it: beyond its edge a picture is clear.
+fn dimmed(img: &Image, x: f32, y: f32, level: f32) -> Vec4 {
+    let at = |k: usize| {
+        let k = k.min(img.levels.len() - 1);
+        let l = &img.levels[k];
+        let scale = (k as f32).exp2();
+        let (x, y) = (x * img.w as f32 / scale - 0.5, y * img.h as f32 / scale - 0.5);
+        let (ix, iy) = (x.floor(), y.floor());
+        let (wx, wy) = (smooth_weights(x - ix), smooth_weights(y - iy));
+        let mut out = Vec4::ZERO;
+        for (j, wy) in wy.iter().enumerate() {
+            for (i, wx) in wx.iter().enumerate() {
+                let (qx, qy) = (ix as i32 + i as i32 - 1, iy as i32 + j as i32 - 1);
+                if qx >= 0 && qy >= 0 && qx < l.w as i32 && qy < l.h as i32 {
+                    out += dot(img, l, qx, qy) * (wx * wy);
+                }
+            }
+        }
+        out
+    };
+    let k = level.floor();
+    let a = at(k as usize);
+    if level - k < 0.004 { a } else { a.lerp(at(k as usize + 1), level - k) }
+}
+
+/// Weights of a cubic B-spline.
+fn smooth_weights(t: f32) -> [f32; 4] {
+    let (t2, t3) = (t * t, t * t * t);
+    [(1.0 - 3.0 * t + 3.0 * t2 - t3) / 6.0, (4.0 - 6.0 * t2 + 3.0 * t3) / 6.0, (1.0 + 3.0 * t + 3.0 * t2 - 3.0 * t3) / 6.0, t3 / 6.0]
 }
 
 #[inline]
@@ -423,52 +482,206 @@ fn cloud(p: Vec2, seed: f32) -> f32 {
     k * k * (3.0 - 2.0 * k) * rim * (0.82 + 0.18 * n).clamp(0.0, 1.0)
 }
 
-/// Noise that repeats every `ry` along y and every `rz` along z.
-fn round_noise(p: Vec3, ry: i32, rz: i32) -> f32 {
-    let i = p.floor();
-    let f = p - i;
-    let u = f * f * (Vec3::splat(3.0) - 2.0 * f);
-    let (x, y, z) = (i.x as i32, i.y as i32, i.z as i32);
-    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
-    let at = |x: i32, y: i32, z: i32| crate::field::lattice(x, y.rem_euclid(ry), z.rem_euclid(rz));
-    let row = |y, z| mix(at(x, y, z), at(x + 1, y, z), u.x);
-    let layer = |z| mix(row(y, z), row(y + 1, z), u.y);
-    mix(layer(z), layer(z + 1), u.z)
+/// How the steam lies in its picture: see `examples/bake_steam.rs`.
+const STEAM: (i32, i32, i32, i32) = (144, 184, 6, 96);
+
+/// Rising steam, `x` and `y` from the top left, 0..1. `phase` counts turns: after a
+/// whole one the picture is the same again.
+fn steam(img: &Image, x: f32, y: f32, phase: f32, seed: f32) -> f32 {
+    if !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) {
+        return 0.0;
+    }
+    let (w, h, cols, frames) = STEAM;
+    // each seed is another moment, every second one is turned over
+    let x = if (seed * 0.5).fract().abs() >= 0.5 { 1.0 - x } else { x };
+    let t = (phase + seed * 0.381_966).rem_euclid(1.0) * frames as f32;
+    let (a, k) = ((t as i32) % frames, t.fract());
+    let b = (a + 1) % frames;
+    let (px, py) = (x * w as f32 - 0.5, y * h as f32 - 0.5);
+    let (ix, iy) = (px.floor(), py.floor());
+    let (wx, wy) = (smooth_weights(px - ix), smooth_weights(py - iy));
+    let mut out = 0.0;
+    for (j, wy) in wy.iter().enumerate() {
+        for (i, wx) in wx.iter().enumerate() {
+            let (qx, qy) = (ix as i32 + i as i32 - 1, iy as i32 + j as i32 - 1);
+            if qx < 0 || qy < 0 || qx >= w || qy >= h {
+                continue;
+            }
+            // four moments to a dot
+            let get = |f: i32| {
+                let c = f / 4;
+                let at = (c / cols * h + qy) as u32 * img.w + (c % cols * w + qx) as u32;
+                (img.dots[at as usize] >> (f % 4 * 8) & 255) as f32 / 255.0
+            };
+            out += (get(a) * (1.0 - k) + get(b) * k) * (wx * wy);
+        }
+    }
+    // wisps rather than fog: thin steam is hardly seen, thick one is
+    out * (out * 1.9).min(1.25)
 }
 
-/// Rising steam at `x` (-1..1) and `y` (0 at the source, 1 at the top). `phase`
-/// counts turns: after a whole one the picture is the same again.
-fn steam(x: f32, y: f32, tall: f32, phase: f32, seed: f32) -> f32 {
-    if !(0.0..1.0).contains(&y) {
-        return 0.0;
+/// How the splash lies in its picture, see `examples/bake_splash.rs`: dots along a
+/// side of one moment, moments in a row, moments.
+const SPLASH: (i32, i32, i32) = (232, 8, 64);
+/// Early moments lie closer together, by this power.
+const SPLASH_EARLY: f32 = 1.3;
+/// How far from its middle a pool can throw, in its own radii, and for how long.
+pub const POOL_REACH: f32 = 2.0;
+pub const POOL_LONG: f32 = 1.75;
+
+/// Liquid in a round vessel, seen from above. `at` is the own place on the sheet.
+/// What the liquid carries on it, the picture, goes with it and is bent by it.
+fn pool(s: &Sheet, images: &[&Image], at: Vec2, color: Vec3) -> Vec4 {
+    let r = s.half[0] / POOL_REACH;
+    let at = at / r;
+    let d = at.length();
+    let t = s.p;
+    let pitch = s.pitch[0].max(s.pitch[1]) / r;
+    let inside = edge(1.0 - d, pitch);
+    let (mut from, mut level) = (at, s.level);
+    let (mut lean, mut nz, mut fly) = (Vec2::ZERO, 1.0, 0.0);
+    let (mut there, mut dark, mut under) = (inside, 0.0, 1.0);
+    if t >= 0.0 {
+        // from calm to the blow and to calm again
+        let rough = ramp(t / 0.05) * ramp((POOL_LONG - t) / 0.6);
+        // each seed is turned its own way
+        let (sn, cs) = (s.seed * 2.4).sin_cos();
+        let own = |p: Vec2| Vec2::new(p.x * cs + p.y * sn, p.y * cs - p.x * sn);
+        let w = Splash::new(images[s.tex as usize], t);
+        let sum = w.look(own(at));
+        let mut high = 0.0;
+        if sum.w > 1e-3 {
+            let l = Vec2::new(sum.x, sum.y) / sum.w;
+            lean = Vec2::new(l.x * cs - l.y * sn, l.y * cs + l.x * sn) * rough;
+            high = sum.z / sum.w;
+        }
+        // what was thrown out lands and is no more
+        let gone = (1.0 - ramp((1.3 - t) / 0.55)) * ((d - 0.98) * 10.0).clamp(0.0, 1.0);
+        // sharp on the screen, but no sharper than it was worked out
+        let wide = (pitch * SPLASH.0 as f32 / (4.0 * POOL_REACH)).clamp(0.3, 1.0);
+        there = ((sum.w - 0.42 - gone) / wide + 0.5).clamp(0.0, 1.0);
+        if d > 0.9 {
+            // what flies throws a shadow on the table
+            let above = w.any(own(at + Vec2::new(-0.05, 0.09)));
+            dark = ((above - 0.2) / 0.6).clamp(0.0, 1.0) * 0.36 * (1.0 - 2.0 * gone).max(0.0);
+        }
+        nz = (1.0 - lean.length_squared()).max(0.04).sqrt();
+        fly = ((high - 0.62) / 0.7).max((d - 0.95) * 4.0).clamp(0.0, 1.0) * rough;
+        // under a hole in the liquid is the bottom, blurred and in shadow
+        let seen = there.max(1.0 - inside);
+        under = 1.0 - 0.25 * rough * (1.0 - seen);
+        from = at - lean * (0.45 * high).min(0.5) * seen;
+        // beyond the wall lies what is on this side of it
+        let m = from.length().max(1e-6);
+        let wall = 1.0 - 0.13 * rough * seen;
+        if m > wall {
+            from *= (2.0 * wall - m).max(0.0) / m;
+        }
+        let bottom = 1.5 * rough;
+        level += bottom + (fly - bottom) * seen;
     }
-    let shift = seed * 13.7;
-    let up = y * tall * 1.3 - phase * 8.0;
-    let z = phase * 4.0;
-    // it sways and spreads on the way up
-    let sway = 0.30 * y * round_noise(Vec3::new(shift, up * 0.5, z), 4, 4);
-    let wide = 0.30 + 0.60 * y;
-    let q = (x - sway) / wide;
-    let side = 1.0 - q * q;
-    if side <= 0.0 {
-        return 0.0;
+    let all = inside.max(there);
+    if all.max(dark) <= 0.0 {
+        return Vec4::ZERO;
     }
-    let p = Vec3::new(q * 1.5 + shift, up, z);
-    let bent = p + Vec3::new(0.75 * round_noise(p + Vec3::new(31.0, 0.0, 0.0), 8, 4), 0.35 * round_noise(p + Vec3::new(57.0, 0.0, 0.0), 8, 4), 0.0);
-    let ridge = |v: f32| {
-        let k = 1.0 - v.abs();
-        k * k * k
-    };
-    let a = ridge(round_noise(bent, 8, 4) * 1.5);
-    let b = ridge(round_noise(Vec3::new(bent.x * 2.0 + 9.0, bent.y * 2.0, bent.z), 16, 4) * 1.4);
-    let n = (a * 0.72 + b * 0.28 + 0.10) * (0.55 + 0.75 * a);
-    let low = (y / 0.18).min(1.0);
-    let high = (1.0 - y) / 0.65;
-    let fade = |k: f32| {
-        let k = k.clamp(0.0, 1.0);
-        k * k * (3.0 - 2.0 * k)
-    };
-    (n * side * side.sqrt() * fade(low) * fade(high)).clamp(0.0, 1.0)
+    let mut c = color;
+    if s.over != NO_PICTURE {
+        let img = images[s.over as usize];
+        let p = picture(img, &img.levels, 0.0, (from.x + 1.0) * 0.5, (1.0 - from.y) * 0.5, level);
+        // thin liquid high above is the broth alone, without what swims in it
+        c = (p.truncate() / p.w.max(0.02)).lerp(color, 0.75 * fly);
+    }
+    c *= under;
+    // which way the lean goes on the screen
+    let x = Vec2::new(s.to[0][0], -s.to[0][1]).normalize_or(Vec2::X);
+    let y = Vec2::new(s.to[1][0], -s.to[1][1]).normalize_or(Vec2::Y);
+    let n = (x * lean.x + y * lean.y).extend(nz);
+    let lit = n.dot(Vec3::new(-0.501, 0.602, 0.622));
+    let back = n.dot(Vec3::new(0.62, -0.18, 0.764));
+    // broad light keeps the liquid's own colour, only the lamps themselves are white
+    let side = (1.0 - nz).powi(3);
+    c *= 1.0 + 0.42 * (lit.max(0.2) - 0.622) + 0.25 * fly * ramp((lit - 0.78) / 0.18) + 0.3 * side;
+    c += there.max(1.0 - inside) * (0.75 * ramp((lit - 0.964) / 0.03) + 0.5 * ramp((back - 0.984) / 0.014) + 0.06 * side);
+    // thin broth is see-through where one looks straight into it
+    let solid = all * (1.0 - 0.4 * fly * (1.0 - inside) * ((nz - 0.55) / 0.4).clamp(0.0, 1.0));
+    c.clamp(Vec3::ZERO, Vec3::ONE).extend(1.0) * solid + Vec4::new(0.0, 0.0, 0.0, (1.0 - solid) * dark)
+}
+
+/// Two moments of the splash and how far it is from one to the other.
+struct Splash<'a> {
+    img: &'a Image,
+    one: u32,
+    two: u32,
+    k: f32,
+}
+
+impl Splash<'_> {
+    fn new(img: &Image, t: f32) -> Splash<'_> {
+        let (side, cols, frames) = SPLASH;
+        let f = (t / POOL_LONG).powf(1.0 / SPLASH_EARLY) * (frames - 1) as f32;
+        let a = (f as i32).min(frames - 1);
+        let start = |f: i32| (f / cols * side) as u32 * img.w + (f % cols * side) as u32;
+        Splash { img, one: start(a), two: start((a + 1).min(frames - 1)), k: f - a as f32 }
+    }
+
+    /// A place counted in vessels from the middle, in dots.
+    fn place(p: Vec2) -> Vec2 {
+        Vec2::new(p.x / POOL_REACH + 1.0, 1.0 - p.y / POOL_REACH) * (0.5 * SPLASH.0 as f32) - 0.5
+    }
+
+    fn dot(&self, start: u32, x: i32, y: i32) -> Vec4 {
+        Vec4::from(unpack(self.img.dots[(start + y as u32 * self.img.w + x as u32) as usize]))
+    }
+
+    /// Which way the liquid leans, how high it is and whether there is any. The first
+    /// three are multiplied by the last: where there is none, it does not lean either.
+    fn look(&self, p: Vec2) -> Vec4 {
+        let p = Self::place(p);
+        let i = p.floor();
+        let (wx, wy) = (smooth_weights(p.x - i.x), smooth_weights(p.y - i.y));
+        let mut sum = Vec4::ZERO;
+        for (j, wy) in wy.iter().enumerate() {
+            for (n, wx) in wx.iter().enumerate() {
+                let (x, y) = (i.x as i32 + n as i32 - 1, i.y as i32 + j as i32 - 1);
+                if x < 0 || y < 0 || x >= SPLASH.0 || y >= SPLASH.0 {
+                    continue;
+                }
+                let get = |start| {
+                    let c = self.dot(start, x, y);
+                    Vec4::new(c.x * 2.0 - 1.0, c.y * 2.0 - 1.0, c.z * 2.0, 1.0) * c.w
+                };
+                sum += get(self.one).lerp(get(self.two), self.k) * (wx * wy);
+            }
+        }
+        sum
+    }
+
+    /// Whether there is any, roughly.
+    fn any(&self, p: Vec2) -> f32 {
+        let p = Self::place(p);
+        let i = p.floor();
+        let f = p - i;
+        let (x, y) = (i.x as i32, i.y as i32);
+        if x < 0 || y < 0 || x >= SPLASH.0 - 1 || y >= SPLASH.0 - 1 {
+            return 0.0;
+        }
+        let row = |y| self.dot(self.one, x, y).w * (1.0 - f.x) + self.dot(self.one, x + 1, y).w * f.x;
+        row(y) * (1.0 - f.y) + row(y + 1) * f.y
+    }
+}
+
+/// What a picture looks like from far away.
+fn mean(img: &Image) -> Vec3 {
+    let l = &img.levels[img.levels.len() - 1];
+    let sum: Vec4 = (0..l.w * l.h).map(|i| Vec4::from(unpack(img.dots[(l.start + i) as usize]))).sum();
+    sum.truncate() / sum.w.max(1e-3)
+}
+
+/// From 0 to 1, smoothly at both ends.
+#[inline]
+fn ramp(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
 }
 
 /// Lay a film over a dot.

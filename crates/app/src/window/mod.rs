@@ -9,6 +9,7 @@ use glam::{Affine3A, Vec3};
 use crate::gpu::{self, Gpu};
 use jobs::{Ask, Job, Talk};
 use lepka_core::diag::{Span, line_col};
+use lepka_core::film::Moment;
 use lepka_core::render::{Stage, cells_for};
 use lepka_core::world::{Camera, What, World, linear_to_srgb};
 use lepka_core::{Scene, edit, tr};
@@ -297,7 +298,7 @@ impl App {
                 }
                 let cam = self.camera(stage, aspect);
                 let to = &self.texture.as_ref().unwrap().0;
-                self.gpu.moment(stage, &cam, (size[0], size[1]), glam::Vec2::splat(0.5), 1.0, true);
+                self.gpu.moments(&[Moment { stage, cam }], (size[0], size[1]), 1, true);
                 self.gpu.develop(stage, &cam, 1, to, |_| {});
                 let _ = state.device.poll(wgpu::PollType::wait_indefinitely());
                 // as sharp as the card can manage: smooth while moving, fine when still

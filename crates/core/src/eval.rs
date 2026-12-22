@@ -58,6 +58,8 @@ struct Eval<'a> {
     knob_values: &'a HashMap<String, f64>,
     world: World,
     shelf: &'a crate::shelf::Shelf,
+    /// Folders with pictures and what lies in them.
+    folders: HashMap<String, Vec<String>>,
     t: f64,
     steps: u32,
     calls: u32,
@@ -90,7 +92,7 @@ pub fn eval(scene: &crate::Scene, t: f64, knobs: &HashMap<String, f64>) -> Res<W
         finish: Finish::default(),
         pictures: Vec::new(),
     };
-    let mut e = Eval { vars: Vec::new(), scopes: vec![0], knob_values: knobs, world, shelf: &scene.shelf, t, steps: 0, calls: 0 };
+    let mut e = Eval { vars: Vec::new(), scopes: vec![0], knob_values: knobs, world, shelf: &scene.shelf, folders: HashMap::new(), t, steps: 0, calls: 0 };
     for (n, v) in [
         ("t", t),
         ("loop", t / length),
@@ -336,7 +338,7 @@ impl<'a> Eval<'a> {
         let mut bump = [0.0f32; 2];
         let mut mirror = None;
         let mut air = Air::default();
-        let (mut tint, mut bright, mut layer) = (None, 1.0f32, None);
+        let (mut tint, mut bright, mut blur, mut layer) = (None, 1.0f32, 0.0f32, None);
         let flat = FLAT.contains(&n.kind.as_str());
         for p in &n.props {
             let sp = p.value.span();
@@ -362,6 +364,12 @@ impl<'a> Eval<'a> {
                 }
                 "opacity" => air.opacity = self.num(&p.value)?.clamp(0.0, 1.0) as f32,
                 "bright" => bright = self.num(&p.value)?.max(0.0) as f32,
+                "blur" => {
+                    if !matches!(n.kind.as_str(), "picture" | "card") {
+                        return Err(Diag::new(p.span, tr!("`blur` бывает у picture и card, у `{}` его нет", "`blur` is for picture and card, `{}` has none", n.kind)));
+                    }
+                    blur = self.num(&p.value)?.max(0.0) as f32;
+                }
                 "layer" => layer = Some((self.num(&p.value)? as f32, p.span)),
                 "shadow" => {
                     let v = match self.expr(&p.value)? {
@@ -471,11 +479,16 @@ impl<'a> Eval<'a> {
         }
         let mut what = what;
         if let What::Flat(f) = &mut what {
+            if f.kind == FlatKind::Pool {
+                f.tint = tint;
+            }
             if f.kind == FlatKind::Picture {
                 (f.tint, f.p) = (tint, bright);
+                f.seed = blur;
             }
             if f.kind == FlatKind::Card {
                 f.p = std::mem::take(&mut round);
+                f.seed = blur;
             }
         }
         let item = Item {
@@ -752,8 +765,9 @@ impl<'a> Eval<'a> {
                 Ok((!kids.is_empty()).then_some(What::Group(kids)))
             }
             "picture" => {
-                let a = self.named(kind, &n.args, &["file", "w", "h"], 1, sp)?;
-                let tex = self.picture(&a[0])?;
+                let a = self.named(kind, &n.args, &["file", "w", "h", "frame"], 1, sp)?;
+                let frame = a[3].is_some().then(|| self.num_of(&a[3], 0.0)).transpose()?;
+                let tex = self.picture(&a[0], frame)?;
                 let img = &self.world.pictures[tex as usize];
                 let (iw, ih) = (img.w as f64, img.h as f64);
                 // on a screen a picture is as large as it is; elsewhere one unit tall
@@ -786,7 +800,19 @@ impl<'a> Eval<'a> {
                 let a = self.named(kind, &n.args, &["w", "h", "turns", "seed"], 2, sp)?;
                 let (w, h) = (self.num_of(&a[0], 1.0)?, self.num_of(&a[1], 1.0)?);
                 let turns = self.num_of(&a[2], self.t / self.world.length)?;
-                flat_def(FlatKind::Steam, w, h, turns - turns.floor(), self.num_of(&a[3], 0.0)?, 0)
+                flat_def(FlatKind::Steam, w, h, turns - turns.floor(), self.num_of(&a[3], 0.0)?, self.shown(crate::shelf::Image::steam()))
+            }
+            "pool" => {
+                let a = self.named(kind, &n.args, &["r", "t", "file", "seed"], 2, sp)?;
+                let (r, t) = (self.num_of(&a[0], 1.0)?, self.num_of(&a[1], 0.0)?);
+                let over = if a[2].is_some() { self.picture(&a[2], None)? } else { NO_PICTURE };
+                let t = if (0.0..crate::sheet::POOL_LONG as f64).contains(&t) { t } else { -1.0 };
+                let w = 2.0 * r * crate::sheet::POOL_REACH as f64;
+                let mut what = flat_def(FlatKind::Pool, w, w, t, self.num_of(&a[3], 0.0)?, self.shown(crate::shelf::Image::splash()))?;
+                if let Some(What::Flat(f)) = &mut what {
+                    f.over = over;
+                }
+                Ok(what)
             }
             "light" | "spark" => {
                 let a = self.named(kind, &n.args, &["r"], 1, sp)?;
@@ -849,17 +875,32 @@ impl<'a> Eval<'a> {
     }
 
     /// A picture file by its name: which of the world's pictures it is.
-    fn picture(&mut self, v: &Option<(Value<'a>, Span)>) -> Res<u32> {
+    /// `frame` picks one of the pictures when the name is that of a folder.
+    fn picture(&mut self, v: &Option<(Value<'a>, Span)>, frame: Option<f64>) -> Res<u32> {
         let Some((Value::Str(name), sp)) = v else {
             let s = v.as_ref().map_or(Span { start: 0, end: 0 }, |v| v.1);
             return Err(Diag::help(s, tr!("здесь нужно имя файла в кавычках", "expected a file name in quotes"), "picture(\"soup.png\")".into()));
         };
-        let img = self.shelf.get(name).map_err(|e| Diag::help(*sp, tr!("не открылась картинка {}", "cannot open the picture {}", name), e))?;
+        let mut name = name.to_string();
+        if name.ends_with('/') || frame.is_some() {
+            if !self.folders.contains_key(&name) {
+                let list = self.shelf.folder(&name).map_err(|e| Diag::help(*sp, tr!("не открылась папка {}", "cannot open the folder {}", name), e))?;
+                self.folders.insert(name.clone(), list);
+            }
+            let list = &self.folders[&name];
+            name = list[(frame.unwrap_or(0.0).floor() as i64).rem_euclid(list.len() as i64) as usize].clone();
+        }
+        let img = self.shelf.get(&name).map_err(|e| Diag::help(*sp, tr!("не открылась картинка {}", "cannot open the picture {}", name), e))?;
+        Ok(self.shown(img))
+    }
+
+    /// The place of a picture among those of the scene.
+    fn shown(&mut self, img: Arc<crate::shelf::Image>) -> u32 {
         if let Some(i) = self.world.pictures.iter().position(|p| Arc::ptr_eq(p, &img)) {
-            return Ok(i as u32);
+            return i as u32;
         }
         self.world.pictures.push(img);
-        Ok(self.world.pictures.len() as u32 - 1)
+        self.world.pictures.len() as u32 - 1
     }
 
     /// A segment from `a` to `b` as an inner item.
@@ -1112,7 +1153,7 @@ impl<'a> Eval<'a> {
         if name == "pixel" {
             let a = self.named(name, args, &["file", "x", "y"], 3, s)?;
             let (x, y) = (self.num_of(&a[1], 0.0)?, self.num_of(&a[2], 0.0)?);
-            let k = self.picture(&a[0])?;
+            let k = self.picture(&a[0], None)?;
             return Ok(Value::Num(self.world.pictures[k as usize].bright(x.floor() as i64, y.floor() as i64) as f64));
         }
         let mut v = Vec::with_capacity(args.len());
@@ -1146,7 +1187,7 @@ fn flat_def(kind: FlatKind, w: f64, h: f64, p: f64, seed: f64, tex: u32) -> Res<
     if w.min(h) <= 1e-5 {
         return Ok(None);
     }
-    Ok(Some(What::Flat(FlatDef { kind, half: Vec2::new(w as f32, h as f32) * 0.5, p: p as f32, seed: seed as f32, tex, tint: None })))
+    Ok(Some(What::Flat(FlatDef { kind, half: Vec2::new(w as f32, h as f32) * 0.5, p: p as f32, seed: seed as f32, tex, over: NO_PICTURE, tint: None })))
 }
 
 /// Rounding that keeps the size: the part takes the value, the outer property is used up.

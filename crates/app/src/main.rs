@@ -61,6 +61,7 @@ fn help() -> String {
   --set рост=1.2   повернуть ручку
   --part 2-3.5     только эти секунды ролика
   --sharp          ролик без размытия того, что движется
+  --clear          без фона: прозрачный .png, а ролик в .mov (ProRes 4444) или в папку картинок (-o кадры/)
   --cpu, --card    рисовать процессором или видеокартой (сам берёт карту, если она есть)
   --detail 256     для сетки: сколько шагов по самой длинной стороне
   --mm 10          для .stl: сколько миллиметров в единице
@@ -86,6 +87,8 @@ fn help() -> String {
   --set height=1.2 turn a knob
   --part 2-3.5     only these seconds of the clip
   --sharp          a clip without motion blur
+  --clear          nothing behind the scene: a see-through .png, and for clips a .mov (ProRes 4444)
+                   or a folder of pictures (-o frames/)
   --cpu, --card    draw with the processor or the graphics card (takes a real card by itself)
   --detail 256     for a mesh: steps along the longest side
   --mm 10          for .stl: millimetres in one unit
@@ -110,6 +113,8 @@ pub struct Opts {
     pub blur: bool,
     /// Draw with the graphics card or without it; by default with a real one.
     pub card: Option<bool>,
+    /// Nothing behind the scene: the picture is see-through there.
+    pub clear: bool,
     /// Only this part of the clip, in seconds.
     pub part: Option<(f64, f64)>,
 }
@@ -128,9 +133,10 @@ fn options(args: &[String]) -> Result<Opts, String> {
             "--sharp" => o.blur = false,
             "--card" => o.card = Some(true),
             "--cpu" => o.card = Some(false),
+            "--clear" => o.clear = true,
             _ => {}
         }
-        if matches!(a, "--sharp" | "--card" | "--cpu") {
+        if matches!(a, "--sharp" | "--card" | "--cpu" | "--clear") {
             continue;
         }
         if a == "--fine" {
@@ -333,12 +339,21 @@ pub fn draw(stage: &Stage, cam: &Camera, (w, h): (u32, u32), fine: Option<u32>, 
 
 fn shot(o: &Opts) -> Done {
     let s = open(o)?;
-    let world = s.at(o.time, &o.knobs)?;
-    let cells = cells_for(&world, false);
-    let stage = Stage::new(world, cells);
-    let size = movie::size_of(o, &stage.world, (1280, 720));
-    let cam = camera(&s, &stage, o, size.0 as f32 / size.1 as f32)?;
-    save(&out_path(&s, o, "png"), &draw(&stage, &cam, size, o.fine, 1).png())
+    let draw_on = |bare: Option<f32>| -> Result<Picture, String> {
+        let mut world = s.at(o.time, &o.knobs)?;
+        world.finish.bare = bare;
+        let cells = cells_for(&world, false);
+        let stage = Stage::new(world, cells);
+        let size = movie::size_of(o, &stage.world, (1280, 720));
+        let cam = camera(&s, &stage, o, size.0 as f32 / size.1 as f32)?;
+        Ok(draw(&stage, &cam, size, o.fine, 1))
+    };
+    let path = out_path(&s, o, "png");
+    if o.clear {
+        let black = draw_on(Some(0.0))?;
+        return save(&path, &Picture::png_clear(&black.cut_out(&draw_on(Some(1.0))?), black.w, black.h));
+    }
+    save(&path, &draw_on(None)?.png())
 }
 
 fn mesh(o: &Opts) -> Done {

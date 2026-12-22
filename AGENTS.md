@@ -59,7 +59,8 @@ crates/core/src        the engine, no window and no graphics card
                        Grid: a shortened program for every small box of space
   render               solids: `solids` (same formulas as the shader), `fine_dots` (path tracing)
   sheet                flat things: pictures, smoke, light; each is a `Sheet` with a rule for its dots
-  shelf                the .png files of a scene, in many sizes, with blurred outlines for shadows
+  shelf                the .png files of a scene, in many sizes, with blurred outlines for shadows;
+                       also our own `assets/steam.png` and `splash.png`, made by `examples/bake_*.rs`
   film                 a finished frame: moments (motion blur), solids, sheets, warp, halo, grain
   mesh                 dual contouring; .glb .obj .stl
   look                 the report in words and the sheet of pictures
@@ -69,13 +70,14 @@ crates/core/src        the engine, no window and no graphics card
 crates/app/src         the program `lepka`: commands, clips
   window/mod           the live window (egui)
   gpu/                 the same frame on the graphics card: `mod` for the window and clips,
-                       `card` without a window; field, sheet, frame .wgsl are twins of the core files
+                       `card` without a window; field, sheet, frame .wgsl are twins of the core files;
+                       mark, again .wgsl: where later moments differ, and how they take light from the first
   movie, bench         clips and the measuring of speed
   window/jobs          Claude Code and exports running beside the window
 docs/LANGUAGE.md       the language; `lepka guide` prints it, agents learn from it
 docs/DESIGN.md         why it is built this way
 .claude/skills/lepka   how to use the engine; `lepka new` copies it next to a scene
-examples               scenes; a test keeps them free of remarks
+examples               scenes; a test keeps them free of remarks (not `kit`, those are turned into pictures)
 ```
 
 ## Things that must stay true
@@ -87,7 +89,8 @@ examples               scenes; a test keeps them free of remarks
 - **A shortcut must not show.** `film::frame` draws once what stays still, freezes
   what moves less than a third of a dot (`sheet::settle`) and takes the light on
   moving things from the first moment. `film::whole` has no shortcuts; the test
-  `shortcuts_of_motion_do_not_show` compares the two. The card has none either.
+  `shortcuts_of_motion_do_not_show` compares the two. The card has the same
+  shortcuts, and `card_matches_core_moving` watches them.
 - **The distance never promises more free space than there is** (it changes no
   faster than the point moves). Otherwise rays jump through things. A new shape
   goes into the list `SHAPES` in `tests/geometry.rs`.
@@ -100,10 +103,16 @@ examples               scenes; a test keeps them free of remarks
 
 ## Known limits and bugs
 
-- Real graphics cards have not been tried: only software ones (Mesa's and
-  Windows'). Speed on a real card is unknown until someone runs `lepka bench`.
-  Windows and macOS build and pass tests in CI, the window there has not been
-  opened by hand.
+- Real cards: tried once, an RTX 4090 under Windows (Vulkan, a 32-thread processor),
+  before later moments were drawn in part. All tests passed there. `ad/soup` as a
+  clip of 10 s at 480x1520: 6.5 s. `lepka bench`: `pelmen` at
+  1920x1080 0.138 s a frame (processor 0.338), `ad/soup` at 480x1200 0.029 s
+  (processor 0.119). Since then the software card needs 4.5 times less for `pelmen`
+  and 1.6 times less for `ad/soup`; not measured on a real one yet.
+  macOS and weaker cards have not been tried, and the window has not been opened
+  there by hand.
+- `ripple` bends everything over its circle, also what flies above it: keep it below
+  0.5 while something does.
 - Clips on four cores without a card: `pelmen` at 960x540, 120 frames, 66 s with
   motion blur, 45 s with `--sharp`. A heavy ad frame at 480x1520 takes about 2 s.
 - Mesa's software driver (25.2) crashes in shader loops that no dot of a group
@@ -116,6 +125,11 @@ examples               scenes; a test keeps them free of remarks
   more clear things behind them. No reflections of neighbours outside `fine`.
 - The window cannot pick or drag flat things yet.
 - Fast spinning solids keep the light of the first moment while they blur.
+- After any change to the card, draw a real ad on both and compare the frames:
+  `lepka movie ad.lepka --card -o a/` and `--cpu -o b/`. The tests are small scenes
+  and once missed that pictures of a folder got mixed up between moments.
+- `pool` is one splash seen from straight above; a seed only turns it. From the side
+  or for a jug that pours there is nothing yet: another scene for `bake_splash.rs`.
 - `twist` and `bend` slow the drawing of what is inside them.
 - Meshes have no texture coordinates and are heavier than they need to be. In
   rare places two sheets can share an edge (`Health::shared`).
@@ -126,30 +140,34 @@ examples               scenes; a test keeps them free of remarks
 
 Take one, top ones first. Each is done when its check passes.
 
-1. **Sharpness in depth.** `camera(..., focus=point, blur=0.02)`: things nearer or
+1. **Letters of a brand.** `word("...", font="brand.ttf")` and flat text from the
+   same file, for adverts that have a style book. Check: a letter's outline equals
+   the font's to a hundredth of its height.
+2. **Sharpness in depth.** `camera(..., focus=point, blur=0.02)`: things nearer or
    farther than the point get soft, in `film.rs` and `frame.wgsl`. Check: a new test
    shows a soft edge on a near ball and a sharp one in focus; the card matches.
-2. **Grab flat things in the window.** Click and drag pictures as solids are dragged
+   Until then `blur` does it for pictures by hand.
+3. **Grab flat things in the window.** Click and drag pictures as solids are dragged
    now. Check: a test in `language.rs` for the text, a picture of the window.
-3. **Sound in clips.** `lepka movie --sound music.mp3`, and a variable `beat`
+4. **Sound in clips.** `lepka movie --sound music.mp3`, and a variable `beat`
    from `tempo(120)`. Check: ffprobe finds both streams of equal length; `beat`
    is in the guide and used in `pelmen`.
-4. **Turn and resize by mouse.** Handles around the selected part that write
+5. **Turn and resize by mouse.** Handles around the selected part that write
    `turn` and `size` through `edit.rs`. Check: tests in `language.rs` for the
    text, a picture of the window in the pull request.
-5. **Parts in other files.** `use "hands.lepka"` brings its `shape`s in; the
+6. **Parts in other files.** `use "hands.lepka"` brings its `shape`s in; the
    window watches both files. Check: errors point into the right file.
-6. **A box of ready parts** written in the language itself: hands with fingers,
+7. **A box of ready parts** written in the language itself: hands with fingers,
    shoes, eyes that blink, a mouth for talking, a two-legged walk. Check: a
    character of twenty lines built from them, with a clean report.
-7. **Do feet slide?** The report notices a part that touches the ground and
+8. **Do feet slide?** The report notices a part that touches the ground and
    moves along it. Check: silent for `walk`, speaks when `stride` in the ground's
    motion is changed.
-8. **Lighter meshes.** `lepka mesh --tris 20000` by merging edges where the
+9. **Lighter meshes.** `lepka mesh --tris 20000` by merging edges where the
    surface is flat. Check: the mesh stays closed, the volume changes by less
    than one percent.
-9. **A page for the phone.** `lepka page cat.lepka` writes one HTML file that
+10. **A page for the phone.** `lepka page cat.lepka` writes one HTML file that
     plays the scene in a browser (the core in WebAssembly, the shader in WebGPU).
     Check: it opens in a headless browser and its picture matches `draft`.
-10. **Open other people's models** as something to stand next to: read `.glb`
+11. **Open other people's models** as something to stand next to: read `.glb`
     and turn it into distances on a grid. Check: a cube read back equals `box`.

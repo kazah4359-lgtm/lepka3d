@@ -1,5 +1,6 @@
-// An ad for an upright street screen: flat pictures, 3D letters, steam, a
-// splash and a blow that shakes the frame. One unit is one dot of the screen.
+// An ad for an upright street screen: flat pictures, 3D letters, steam, soup that
+// splashes over the rim and a blow that shakes the frame. One unit is one dot of
+// the screen.
 screen(480, 1200)
 length(6)
 fps(25)
@@ -17,12 +18,12 @@ let drop = after(3.4)              // something falls into the soup
 let jolt = 9 * fade(hit, 9)
 shake((jolt * sin(hit * 4700), jolt * cos(hit * 4100)), 1 + 0.02 * fade(hit, 8))
 shock(price_at, when(hit > 0, 1100 * hit, 0), 40, 12 * fade(hit, 3))
-ripple(bowl_at, 146, 0.25 + 1.4 * fade(drop, 1.4), loop * 6)
+ripple(bowl_at, 146, 0.22, loop * 6)
 
 // ------------------------------------------------------------------- backdrop
 light(520) at bowl_at color #ffb24a opacity 0.35
 rays: group at bowl_at turn (0, 0, 60 * loop) {
-  for i in 0..12 { card(26, 1300) turn (0, 0, 30 * i) color #ffffff opacity 0.05 }
+  for i in 0..12 { card(26, 1700) turn (0, 0, 30 * i) color #ffffff opacity 0.05 }
 }
 for i in 0..40 {
   light(3 + 5 * rand(i)) at (480 * rand(i, 1) + 14 * sin(360 * (loop + rand(i, 2))), 1260 * frac(rand(i, 3) + loop) - 30, 0)
@@ -31,21 +32,38 @@ for i in 0..40 {
 
 // ----------------------------------------------------------------------- soup
 let nod = 1 + 0.03 * shiver(drop, 3, 4) + 0.02 * shiver(hit, 4, 5)
-bowl: picture("bowl.png") at bowl_at size 1.15 * nod turn (0, 0, 4 * sin(360 * loop)) shadow [10, -22, 16, 0.5]
-steam(280, 420, loop * 3) at bowl_at + (-14, 170, 0) opacity 0.7
-steam(200, 330, loop * 4 + 0.4, 5) at bowl_at + (40, 130, 0) opacity 0.45
+bowl: group at bowl_at size 1.15 * nod turn (0, 0, 4 * sin(360 * loop)) shadow [10, -22, 16, 0.5] {
+  picture("bowl.png")
+  // the soup itself, cut out of the same picture: 129 is how wide the bowl is inside
+  if drop > 0 { pool(129, drop, "soup.png") at (0, 0, 1) color #ffa030 }
+}
+steam(400, 480, loop * 2) at bowl_at + (0, 125, 0) opacity 0.8
+steam(300, 400, loop * 2 + 0.4, 5) at bowl_at + (20, 105, 0) opacity 0.5
 
-splash: group {
-  if drop > 0 { if drop < 0.9 {
-    clay(7) color mat(#ffa21a, rough=0.12, clear=0.5) glow 0.4 {
-      for i in 0..36 {
+greens: group {
+  if drop > 0 { if drop < 1.3 {
+    for i in 0..12 {
+      let a = 360 * rand(i, 20)
+      let v = 90 + 210 * rand(i, 21)
+      let c = throw(bowl_at + (0, 0, 20), (cos(a) * v, sin(a) * v + 140, 300 + 400 * rand(i, 22)), 560, drop)
+      // the nearer to the camera, the softer
+      picture("dill/", 90 + 70 * rand(i, 23), frame=i) at c turn (0, 0, 360 * rand(i, 24) + 200 * drop * (rand(i, 25) - 0.5))
+        size max(0.01, smooth(0, 0.08, drop)) blur clamp((c.z - 170) / 50, 0, 6) opacity 1 - smooth(1, 1.3, drop)
+    }
+  } }
+}
+
+// a few fine drops that fly farther than the wave
+drops: group {
+  if drop > 0.1 { if drop < 0.9 {
+    group color mat(#ffa21a, rough=0.12, clear=0.5) glow 0.3 {
+      for i in 0..30 {
         let a = 360 * rand(i, 5)
-        let v = 60 + 190 * rand(i, 6)
-        ball(max(0.01, (2 + 6 * rand(i, 7) ^ 2) * (1 - smooth(0.6, 0.9, drop))))
-          at throw(bowl_at + (0, 0, 10), (cos(a) * v, sin(a) * v + 90, 420 * rand(i, 8)), 700, drop)
+        let v = 160 + 260 * rand(i, 6)
+        ball(max(0.01, (1.4 + 3.6 * rand(i, 7) ^ 3) * smooth(0.1, 0.16, drop) * (1 - smooth(0.6, 0.9, drop))))
+          at bowl_at + (cos(a), sin(a), 0) * (90 + v * drop) + (0, 0, max(6, 420 * drop - 560 * drop * drop))
       }
     }
-    hoop(150 * drop ^ 0.5, 4) at bowl_at color #fff0c8 opacity 0.6 * fade(drop, 5)
   } }
 }
 

@@ -45,7 +45,7 @@ Give every part a person may want to talk about a name, in any alphabet.
 | `rope([p, p, ...], r1, r2)` | smooth curve through points, thickness from r1 to r2: tails, hair, smiles, eyebrows |
 | `slab([(x,y), ...], h)` | flat outline, `h` thick along Z. Outlines: `star(5, 1, 0.5)`, `ngon(6, 1)`, `curve([(x,y), ...])` for a smooth one |
 | `lathe([(r,y), ...])` | outline turned around Y: bottles, lamps, columns |
-| `word("text", h, thick)` | letters `h` tall, standing on y = 0, centred; Latin and Russian. `thick` is the radius of the strokes: `h * 0.12` is plump, `h * 0.06` is thin and best for small signs |
+| `word("text", h, thick)` | letters `h` tall, standing on y = 0, centred; Latin and Russian, `₽ € $ № % « » − × °`. `thick` is the radius of the strokes: `h * 0.12` is plump, `h * 0.06` is thin and best for small signs |
 | `group { ... }` | shapes together, joined sharply |
 | `clay(k) { ... }` | shapes together, melted into each other; `k` is how wide the seams are (0.05 crisp, 0.2 soft) |
 
@@ -82,7 +82,7 @@ Order does not matter. They go after the shape (and also after its block).
 | `mirror x` | also a mirrored copy: eyes, arms, ears. Also `y`, `z` |
 | `round r` | rounds edges (on box, tube, cone, slab) or fattens anything else |
 | `shell t` | hollow with walls `t` thick; open it with `cut` |
-| `twist d`, `bend d` | degrees per unit along Y |
+| `twist d`, `bend d` | degrees per unit along Y. A thing 90 units tall in a `screen` scene wants about 0.5 |
 | `bump (height, freq)` | uneven surface: stone, fur, bark |
 | `show x` | there only while x > 0 |
 
@@ -101,9 +101,11 @@ work as usual; `color` without a picture is the colour of the thing itself.
 | flat thing | what it is |
 |---|---|
 | `picture("soup.png", w, h)` | a .png with its transparency; the path starts at the scene file. Without `w` and `h`: its own size in `screen` scenes, one unit tall elsewhere. With `w` alone the shape is kept. `color` tints it |
+| `picture("dill/", w, frame=n)` | one of the .png files of a folder, in the order of their names; after the last comes the first again. A thing that turns: `frame=t * 25`. Such folders are made by `lepka movie --clear` |
 | `card(w, h)` | a plain rectangle; `round 8` rounds its corners |
 | `puff(r, seed)` | a ball of smoke, dust or flour. Another seed is another shape |
-| `steam(w, h, turns, seed)` | steam that rises from the middle of its lower edge. The same again after every whole turn: `steam(200, 300, loop * 4)` |
+| `steam(w, h, turns, seed)` | steam over a wide pot, worked out as a real flow of hot air. The pot is `0.6 * w` wide, its middle at a quarter of the height: `steam(400, 500, loop * 3) at pot + (0, 130, 0)`. The same again after every whole turn; a turn looks right in 3 to 4 seconds. Two of them with other sizes and seeds look richer |
+| `pool(r, t, "soup.png", seed)` | soup, tea, paint in a round vessel seen from above, `t` seconds after something fell into it: the surface swings, laps over the rim, throws fingers and drops and is calm again after 1.75 s. Before 0 it is calm. `r` is the inner radius; the picture is a square whose sides touch that circle, and the liquid bends it. `color` is the broth itself, what thin liquid looks like: `pool(95, after(3.4), "soup.png") at bowl color #ee941c`. Without a picture all of it has that colour. Another seed turns the splash |
 | `light(r)` | a soft spot of light that is added to what is behind it |
 | `spark(r)` | a star that glints |
 | `hoop(r, thick)` | a ring of light: the front of a blast |
@@ -114,6 +116,7 @@ work as usual; `color` without a picture is the colour of the thing itself.
 |---|---|
 | `opacity x` | 0 not there .. 1 solid. On a group: for all flat things in it |
 | `bright x` | the picture lighter or darker, 1 as it is |
+| `blur x` | a picture or a card out of focus, by so many units. For things near the camera or far behind |
 | `shadow [right, up, blur, darkness]` | a shadow on what is behind: `shadow [6, -10, 8, 0.5]`. On a group its pictures cast one together |
 | `shine x` or `shine (place, width, strength)` | a band of light over a picture; `place` runs from 0 (left edge) to 1 (right edge) |
 | `layer z` | nearer (or with minus farther) by so much, but just as large on the screen. For things at the top level |
@@ -126,7 +129,8 @@ Of two flat things at the same distance the later one is in front.
 - `knob name = 1 from 0 to 2 "Title"`: a slider in the window. Top level only.
 - `shape name(a, b=1) { ... }`: your own shape, used like the others.
 - `for i in 0..12 { ... }`, `if cond { ... } else { ... }`.
-- `mat(color, rough=0.65, metal=0, glow=0, clear=0)`.
+- `mat(color, rough=0.65, metal=0, glow=0, clear=0)`. Gold: `mat(#ffc23a, rough=0.3, metal=1)`.
+  Metal shows what is around it; with `screen` it stands in a studio lit by the sun's colour.
 - Points add and multiply: `hip + (0, 1, 0)`, `p * 2`, `p.y`.
 - `+ - * / % ^`, `< > <= >= == !=` (1 or 0), `&&` and `||`.
 - `"text"` in quotes, and lists `[a, b, c]`: `pick(["a.png", "b.png"], i)`.
@@ -184,7 +188,8 @@ What makes motion alive:
 Top level, all optional.
 
 - `camera(from, look=(0, 1, 0), lens=45)`: `lens` 24 is wide, 50 natural, 100 a portrait.
-- `sky(top, bottom)`: also the light from all around.
+- `sky(top, bottom)`: also the light from all around. With `screen` it is the
+  backdrop: `top` along the top edge, `bottom` along the bottom, exactly as written.
 - `sun(from, color, power=1.5, soft=0.08)`: `from` is a direction. `power=0` for night.
 - `lamp(at, color, power=2, radius=0.15)`: up to eight.
 - `ground(color, rough=0.9, y=0)` or `ground(off)`.
@@ -224,6 +229,8 @@ lepka shot cat.lepka --focus head --from right     one part up close
 lepka shot cat.lepka --fine 64 --size 1920x1080    a finished picture
 lepka movie cat.lepka -o cat.mp4                   quick light; add --fine 24 for the final one
 lepka movie cat.lepka -o cat.mp4 --part 2-3.5      only these seconds, to check them
+lepka movie cat.lepka --clear -o cat.mov           nothing behind the scene, to lay over other video
+lepka movie cat.lepka --clear -o cat/              the same as a folder of .png pictures, for `picture("cat/", frame=...)`
 lepka bench                                        how fast this computer makes clips
 lepka mesh cat.lepka -o cat.glb
 ```

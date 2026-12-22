@@ -1,0 +1,51 @@
+// Sprigs of dill to scatter in an ad, one a frame:
+//   lepka movie greens.lepka --clear --sharp -o dill/
+// and then in the ad: picture("dill/", 120, frame=i). Every six frames are one sprig
+// seen from six sides. `lepka check` says that it jumps where it repeats: it does.
+screen(320, 320)
+length(12)
+fps(1)
+sky(#dfe8d8, #7d8a66)
+sun((-0.5, 0.9, 0.9), #fff4de, 2, soft=0.2)
+
+let n = int(t / 6)
+let side = t % 6
+let lean = 34 * (rand(n, 1) - 0.5) * 2
+
+// a point on the stem, u from 0 to 1
+let stem(u) = (lean * u * u, -128 + 150 * u, 8 * sin(u * 200 + n * 70))
+
+let to(a, l) = (l * cos(a), l * sin(a), 0)
+
+// a leaf of long thin threads: each is split in two or three, and they lean forward
+shape leaf(len, k) {
+  let rib(v) = (len * v, len * 0.16 * sin(v * 110 + k * 40) - len * 0.05 * v, len * 0.12 * sin(v * 140 + k * 50))
+  rope([rib(0), rib(0.35), rib(0.7), rib(1)], 1.0, 0.4) color mix(#245a1c, #437c28, rand(k, n))
+  for i in 0..11 {
+    let v = 0.16 + 0.84 * i / 10
+    let l = len * (0.46 - 0.24 * v) * (0.7 + 0.6 * rand(i + 9 * k, n))
+    for s in 0..2 {
+      let w = when(s == 0, 1, -1)
+      let q = 9 * i + 31 * k + 5 * s
+      let a = w * (30 + 28 * rand(q, n + 2)) + 8 * (1 - v)
+      let deep = l * 0.9 * (rand(q, n + 3) - 0.5)
+      let tip = rib(v) + to(a, l) + (0, 0, deep)
+      let mid = mix(rib(v), tip, 0.4 + 0.2 * rand(q, 4))
+      let hue = mix(#24601c, #62a03c, rand(q, n + 5) ^ 1.5)
+      rope([rib(v), mid + to(a + 90 * w, l * 0.07), tip], 0.52, 0.28) color hue
+      limb(mid, mid + to(a + 26 * w, l * 0.62) + (0, 0, deep * 0.4 + l * 0.15), 0.44, 0.26) color hue
+      limb(mid, mid + to(a - 24 * w, l * 0.55) + (0, 0, deep * 0.4 - l * 0.15), 0.44, 0.26) color hue
+    }
+  }
+}
+
+sprig: group at (160, 160, 0) turn (0, 60 * side, 16 * (rand(n, side) - 0.5)) {
+  rope([stem(0), stem(0.3), stem(0.6), stem(0.85), stem(1)], 1.9, 0.9) color #3f7426
+  for i in 0..7 {
+    let u = 0.30 + 0.70 * i / 6
+    let len = (98 - 34 * u) * (0.8 + 0.35 * rand(i, n))
+    group at stem(u) turn (0, 137.5 * i + 40 * n, 0) {
+      group turn (20 * (rand(i, n + 6) - 0.5), 0, 22 + 58 * u ^ 2) { leaf(len, i) }
+    }
+  }
+}

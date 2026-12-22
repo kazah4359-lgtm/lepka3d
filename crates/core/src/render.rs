@@ -154,6 +154,33 @@ impl Stage {
         self.world.sky_bottom.lerp(self.world.sky_top, x * x * (3.0 - 2.0 * x))
     }
 
+    /// What is seen where there is nothing, as a picture file has it.
+    fn empty(&self, lens: &Lens, d: Vec3) -> Vec3 {
+        let w = &*self.world;
+        if let Some(v) = w.finish.bare {
+            return Vec3::splat(v);
+        }
+        if !w.backdrop() {
+            return film::encode(tone(self.sky(d)));
+        }
+        let down = 0.5 - d.dot(lens.u) / (d.dot(lens.f) * lens.cone * lens.h);
+        film::encode(w.sky_top.min(Vec3::ONE)).lerp(film::encode(w.sky_bottom.min(Vec3::ONE)), down.clamp(0.0, 1.0))
+    }
+
+    /// On a screen there is nothing around that metal could mirror but the backdrop.
+    /// So it stands in a studio: a wide soft light above, a weaker one in front,
+    /// some light from below, and dark in between.
+    fn studio(&self, r: Vec3, rough: f32) -> Vec3 {
+        if self.world.finish.size.is_none() {
+            return Vec3::ZERO;
+        }
+        let soft = |a: f32, b: f32, v: f32| {
+            let x = ((v - a + rough * 0.5) / (b - a + rough)).clamp(0.0, 1.0);
+            x * x * (3.0 - 2.0 * x)
+        };
+        self.world.sun.light * (0.7 * soft(0.1, 0.55, r.y) + 0.4 * soft(0.55, 1.0, r.z) + 0.2 * soft(0.25, 0.8, -r.y))
+    }
+
     fn hit(&self, o: Vec3, d: Vec3, t0: f32, cone: f32) -> Option<Dot> {
         let ground = self.world.ground.and_then(|g| {
             let t = (g.y - o.y) / d.y;
@@ -283,7 +310,7 @@ impl Stage {
         let f = f0 + (Vec3::ONE - f0) * edge;
         let mirror = if r.y >= 0.0 { self.sky(r) } else { floor.lerp(self.sky(r), (1.0 + r.y * 4.0).max(0.0)) };
         let mirror = mirror.lerp(around / FILL, mat.rough);
-        let mut shine = f * mirror * FILL * open;
+        let mut shine = f * (mirror + self.studio(r, mat.rough) * mat.metal) * FILL * open;
         for (k, s) in seen.lights.iter().enumerate().filter(|(_, s)| **s > 0.0) {
             let (l, light, ..) = self.light(k, *p);
             let nl = n.dot(l);
@@ -308,7 +335,7 @@ impl Stage {
     /// `layer`: how many clear things are in front.
     fn colour(&self, lens: &Lens, cam: &Camera, d: Vec3, hit: Option<Dot>, seen: Option<&Seen>, layer: u32) -> film::Dot {
         let Some(dot) = hit else {
-            return film::Dot { paint: film::encode(tone(self.sky(d))), depth: film::DEEP, id: NOTHING, ..film::Dot::EMPTY };
+            return film::Dot { paint: self.empty(lens, d), depth: film::DEEP, id: NOTHING, ..film::Dot::EMPTY };
         };
         let haze = self.haze(&dot);
         let (inside, shine, edge) = match seen {
@@ -543,6 +570,9 @@ impl Stage {
             direct: Vec3,
             /// What shines by itself, for the halo.
             glow: Vec3,
+            /// The backdrop of a screen, and the share of rays that see it.
+            bare: Vec3,
+            missed: f32,
         }
         let mut buf: Vec<Sample> = (0..w * h)
             .into_par_iter()
@@ -551,7 +581,7 @@ impl Stage {
                 let (x, y) = (i % w, i / w);
                 let mut rng = Rng::new(i ^ seed.wrapping_mul(0x9E37_79B9));
                 let shift = Vec2::new(rng.next(), rng.next());
-                let mut s = Sample { light: Vec3::ZERO, color: Vec3::ZERO, n: Vec3::ZERO, t: 0.0, id: NOTHING, direct: Vec3::ZERO, glow: Vec3::ZERO };
+                let mut s = Sample { light: Vec3::ZERO, color: Vec3::ZERO, n: Vec3::ZERO, t: 0.0, id: NOTHING, direct: Vec3::ZERO, glow: Vec3::ZERO, bare: Vec3::ZERO, missed: 0.0 };
                 for k in 0..rays {
                     // evenly spread offsets inside the dot
                     let off = Vec2::new(
@@ -572,7 +602,13 @@ impl Stage {
                         hit = self.next(&lens, cam, o, d);
                     }
                     let Some(dot) = hit else {
-                        s.direct += self.sky(d);
+                        if self.world.backdrop() || self.world.finish.bare.is_some() {
+                            // it keeps its colour, whatever the light
+                            s.bare += film::decode(self.empty(&lens, d));
+                            s.missed += 1.0;
+                        } else {
+                            s.direct += self.sky(d);
+                        }
                         s.color += Vec3::ONE;
                         s.t += 1e5;
                         continue;
@@ -594,7 +630,7 @@ impl Stage {
                     }
                 }
                 let k = 1.0 / rays as f32;
-                Sample { light: s.light * k, color: s.color * k, n: s.n.normalize_or_zero(), t: s.t * k, id: s.id, direct: s.direct * k, glow: s.glow * k }
+                Sample { light: s.light * k, color: s.color * k, n: s.n.normalize_or_zero(), t: s.t * k, id: s.id, direct: s.direct * k, glow: s.glow * k, bare: s.bare * k, missed: s.missed * k }
             })
             .collect();
 
@@ -650,8 +686,15 @@ impl Stage {
             .enumerate()
             .map(|(i, s)| {
                 let (x, y) = ((i as u32 % w) as f32 + 0.5, (i as u32 / w) as f32 + 0.5);
+                let light = s.light * (s.color + 0.02) + s.direct;
+                let paint = if s.missed > 0.0 {
+                    let part = 1.0 - s.missed;
+                    film::encode(if part > 1e-3 { tone(light / part) * part } else { Vec3::ZERO } + s.bare)
+                } else {
+                    film::encode(tone(light))
+                };
                 let dot = film::Dot {
-                    paint: film::encode(tone(s.light * (s.color + 0.02) + s.direct)),
+                    paint,
                     depth: if s.id == NOTHING { film::DEEP } else { s.t * lens.ray(x, y).dot(lens.f) },
                     light: s.glow,
                     id: s.id,
@@ -740,7 +783,7 @@ impl Stage {
             }
             match self.hit(o, dir, 0.0, 2e-3) {
                 None => {
-                    out += through * self.sky(dir) * FILL;
+                    out += through * (self.sky(dir) + self.studio(dir, 0.0) * here.mat.metal) * FILL;
                     break;
                 }
                 Some(next) => {
@@ -868,6 +911,18 @@ pub fn luma(c: Vec3) -> f32 {
     c.dot(Vec3::new(0.2126, 0.7152, 0.0722))
 }
 
+fn png_of(data: &[u8], w: u32, h: u32, color: png::ColorType) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut e = png::Encoder::new(&mut out, w, h);
+    e.set_color(color);
+    e.set_depth(png::BitDepth::Eight);
+    e.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+    let mut w = e.write_header().expect("a picture has a size");
+    w.write_image_data(data).expect("writing to memory cannot fail");
+    w.finish().expect("writing to memory cannot fail");
+    out
+}
+
 /// Squeeze bright light into what a screen can show and keep colours as they
 /// are named in the scene (the Khronos "neutral" curve).
 pub fn tone(c: Vec3) -> Vec3 {
@@ -898,15 +953,29 @@ impl Picture {
     }
 
     pub fn png(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut e = png::Encoder::new(&mut out, self.w, self.h);
-        e.set_color(png::ColorType::Rgb);
-        e.set_depth(png::BitDepth::Eight);
-        e.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-        let mut w = e.write_header().expect("a picture has a size");
-        w.write_image_data(self.rgb.as_flattened()).expect("writing to memory cannot fail");
-        w.finish().expect("writing to memory cannot fail");
-        out
+        png_of(self.rgb.as_flattened(), self.w, self.h, png::ColorType::Rgb)
+    }
+
+    pub fn png_clear(rgba: &[[u8; 4]], w: u32, h: u32) -> Vec<u8> {
+        png_of(rgba.as_flattened(), w, h, png::ColorType::Rgba)
+    }
+
+    /// This picture was drawn on black, `white` is the same one on white: together
+    /// they tell what is see-through. Laid over black or white the result is exact.
+    pub fn cut_out(&self, white: &Picture) -> Vec<[u8; 4]> {
+        self.rgb
+            .iter()
+            .zip(&white.rgb)
+            .map(|(b, w)| {
+                let through = (0..3).map(|k| w[k].saturating_sub(b[k])).min().unwrap();
+                let solid = 255 - through;
+                if solid == 0 {
+                    return [0; 4];
+                }
+                let c = b.map(|v| ((v as u32 * 255 + solid as u32 / 2) / solid as u32).min(255) as u8);
+                [c[0], c[1], c[2], solid]
+            })
+            .collect()
     }
 
     pub fn put(&mut self, x: u32, y: u32, p: &Picture) {

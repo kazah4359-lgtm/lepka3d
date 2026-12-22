@@ -12,16 +12,16 @@ pub const SETTINGS: &[&str] = &[
 
 pub const PROPS: &[&str] = &[
     "at", "turn", "pivot", "size", "soft", "color", "rough", "metal", "glow", "clear", "round", "shell",
-    "bump", "twist", "bend", "mirror", "show", "opacity", "shadow", "shine", "bright", "layer",
+    "bump", "twist", "bend", "mirror", "show", "opacity", "shadow", "shine", "bright", "blur", "layer",
 ];
 
 pub const KINDS: &[&str] = &[
     "ball", "egg", "box", "tube", "cone", "ring", "limb", "rope", "arm", "slab", "lathe", "word",
-    "group", "clay", "picture", "card", "puff", "steam", "light", "spark", "hoop",
+    "group", "clay", "picture", "card", "puff", "steam", "pool", "light", "spark", "hoop",
 ];
 
 /// Flat things among `KINDS`.
-pub const FLAT: &[&str] = &["picture", "card", "puff", "steam", "light", "spark", "hoop"];
+pub const FLAT: &[&str] = &["picture", "card", "puff", "steam", "pool", "light", "spark", "hoop"];
 
 const WORDS: &[&str] = &["let", "knob", "shape", "for", "if", "cut", "keep", "paint"];
 

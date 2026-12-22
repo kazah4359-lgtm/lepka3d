@@ -37,6 +37,87 @@ fn pictures_keep_their_dots() {
     }
 }
 
+/// The colours of a backdrop are the ones a brand book gives, whatever the light.
+#[test]
+fn backdrop_keeps_its_colours() {
+    for (sky, top, bottom) in [("#8c0a16, #8c0a16", [140, 10, 22], [140, 10, 22]), ("#d8202c, #ffffff", [216, 32, 44], [255, 255, 255])] {
+        let src = format!("screen(60, 200) sky({sky}) ball(20) at (30, 100, 0) color #2a6");
+        let quick = draw(vec![world(&src, 0.0)], (60, 200), 4);
+        let w = world(&src, 0.0);
+        let cam = w.camera.unwrap();
+        let fine = Stage::new(w, 32).fine(&cam, 60, 200, 4, 1);
+        for p in [quick, fine] {
+            for (y, want) in [(0, top), (199, bottom)] {
+                let got = at(&p, 5, y);
+                assert!((0..3).all(|k| (got[k] - want[k]).abs() <= 1), "sky({sky}) in row {y}: {got:?} and not {want:?}");
+            }
+        }
+    }
+}
+
+/// `--clear`: a scene cut out of its background and laid over a colour is the scene
+/// drawn on that colour.
+#[test]
+fn cut_out_and_laid_back() {
+    let src = "screen(120, 90) steam(100, 90, 0.3) at (60, 45, 0) ball(20) at (40, 45, 10) color #d63 picture(\"ramp.png\", 40) at (90, 60, 0) blur 3 card(30, 30) at (90, 20, 0) color #28c opacity 0.5";
+    let on = |bare: Option<f32>, sky: &str| {
+        let mut w = world(&format!("{src} sky({sky}, {sky})"), 0.0);
+        w.sky_top = glam::Vec3::splat(0.5); // light stays the same
+        w.sky_bottom = w.sky_top;
+        w.finish.bare = bare;
+        draw(vec![w], (120, 90), 4)
+    };
+    let cut = on(Some(0.0), "#000").cut_out(&on(Some(1.0), "#000"));
+    let grey = on(Some(0.4), "#000");
+    let mut far = 0;
+    for (c, want) in cut.iter().zip(&grey.rgb) {
+        for k in 0..3 {
+            let a = c[3] as f32 / 255.0;
+            let got = c[k] as f32 * a + 0.4 * 255.0 * (1.0 - a);
+            far += u32::from((got - want[k] as f32).abs() > 14.0);
+        }
+    }
+    assert!(cut.iter().any(|c| c[3] == 0) && cut.iter().any(|c| c[3] == 255) && cut.iter().any(|c| (60..200).contains(&c[3])));
+    // edges are put together in light, not in the numbers of a file: a little off there
+    assert!(far < 120 * 90 * 3 / 50, "{far} numbers of {} differ", 120 * 90 * 3);
+}
+
+/// A pool is its picture while it is calm, throws liquid over the rim after a blow
+/// and is that picture again in the end.
+#[test]
+fn a_pool_splashes_and_calms_down() {
+    let show = |t: f64| draw(vec![world(&format!("screen(160, 160) sky(#000, #000) pool(40, {t}, \"ramp.png\") at (80, 80, 0) color #fa4"), 0.0)], (160, 160), 1);
+    let (calm, blown, last) = (show(-1.0), show(0.6), show(1.749));
+    // the ramp is stretched over the whole vessel
+    let mid = at(&calm, 80, 80);
+    assert!((mid[0] - 126).abs() < 8 && (mid[1] - 117).abs() < 8 && (mid[2] - 90).abs() < 4, "the calm middle is {mid:?}");
+    let outside = |p: &Picture| (0..160 * 160u32).filter(|i| ((i % 160) as f32 - 79.5).hypot((i / 160) as f32 - 79.5) > 42.0 && at(p, i % 160, i / 160).iter().sum::<i32>() > 60).count();
+    assert_eq!((outside(&calm), outside(&last)), (0, 0));
+    assert!(outside(&blown) > 600, "only {} dots are over the rim", outside(&blown));
+    let far = calm.rgb.iter().zip(&last.rgb).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 6)).count();
+    assert!(far < 200, "{far} dots have not come back");
+}
+
+/// Out of focus there is as much of a picture as in focus, only spread.
+#[test]
+fn blur_keeps_the_amount() {
+    let sum = |blur: f32| {
+        let p = draw(vec![world(&format!("screen(160, 140) sky(#000, #000) picture(\"ramp.png\") at (80, 70, 0) blur {blur}"), 0.0)], (160, 140), 1);
+        (p.rgb.iter().map(|c| c[0] as f32).sum::<f32>(), at(&p, 80, 70)[2], at(&p, 47, 70)[2])
+    };
+    let (sharp, soft) = (sum(0.0), sum(6.0));
+    assert!((sharp.0 / soft.0 - 1.0).abs() < 0.03, "{} and {}", sharp.0, soft.0);
+    assert!((soft.1 - 90).abs() < 12 && soft.2 > 15 && sharp.2 == 0, "{soft:?} {sharp:?}");
+}
+
+/// Metal on a dark backdrop shines: it mirrors a studio.
+#[test]
+fn metal_is_not_black() {
+    let p = draw(vec![world("screen(100, 100) sky(#300, #300) ball(40) at (50, 50, 0) color mat(#ffc23a, rough=0.2, metal=1)", 0.0)], (100, 100), 4);
+    let top = at(&p, 50, 25);
+    assert!(top[0] > 150 && top[1] > 90, "the lit side of a gold ball is {top:?}");
+}
+
 /// What glows has light around it, and nothing else changes.
 #[test]
 fn halo_is_only_around_light() {
