@@ -232,3 +232,40 @@ fn examples_are_clean() {
     }
     assert!(n >= 3);
 }
+
+/// What swims in a pool is carried by the waves as one piece and comes back.
+#[test]
+fn pieces_swim() {
+    let there = |t: f64| {
+        let w = world(&format!("pool(100, {t}) at (10, 20, 0) {{ card(20, 20) at (30, 40, 0) }}"));
+        let kids = match &w.items[w.roots[0] as usize].what {
+            lepka_core::world::What::Group(k) => k.clone(),
+            _ => panic!("a pool with a block is a group"),
+        };
+        assert_eq!(kids.len(), 2);
+        w.to_world(kids[1])
+    };
+    let rest = there(-1.0);
+    assert!(Vec3::from(rest.translation).distance(Vec3::new(40.0, 60.0, 0.0)) < 1e-3);
+    let moved = (1..8).map(|k| there(k as f64 * 0.12)).map(|m| {
+        // no piece is torn: right and up stay at right angles and equally long
+        let (x, y) = (m.matrix3.x_axis, m.matrix3.y_axis);
+        assert!(x.dot(y).abs() < 1e-4 && (x.length() - y.length()).abs() < 1e-4);
+        Vec3::from(m.translation).distance(Vec3::new(40.0, 60.0, 0.0))
+    });
+    let far = moved.fold(0.0, f32::max);
+    assert!(far > 2.0 && far < 60.0, "carried by {far}");
+    assert!(Vec3::from(there(1.749).translation).distance(rest.translation.into()) < 1.0);
+}
+
+/// The hint names every sign there is.
+#[test]
+fn signs_are_listed() {
+    let w = world("word(\"25 м²; 3 м³… • @супдня · 990 ₸ № 5 – 10°\", 1)");
+    assert!(w.items.len() > 40);
+    let d = at("word(\"a^b\", 1)", 0.0).unwrap_err();
+    let hint = format!("{:?}", d.help);
+    for c in "₽№«»−×°…;•²₸@".chars() {
+        assert!(hint.contains(c), "no {c} in {hint}");
+    }
+}

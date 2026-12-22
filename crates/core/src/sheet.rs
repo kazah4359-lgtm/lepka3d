@@ -42,12 +42,15 @@ pub struct Sheet {
     pub item: u32,
     /// Another picture, for a pool. Or `NO_PICTURE`.
     pub over: u32,
-    pub pad: u32,
+    /// How far beyond its half sizes it still shows, in its own units. Below 0: any dot
+    /// of its frame may show it, since it is seen from aside through something clear.
+    pub room: f32,
 }
 
 /// The sheets of a scene as this camera sees them, the farthest first.
 pub fn sheets(world: &World, cam: &Camera, w: u32, h: u32) -> Vec<Sheet> {
-    let mut b = Build { world, view: View::new(cam, w, h), out: Vec::new() };
+    let bent = world.items.iter().any(|i| i.mat.clear > 0.0 && matches!(i.what, What::Prim(_)));
+    let mut b = Build { world, view: View::new(cam, w, h), bent, out: Vec::new() };
     for &r in &world.roots {
         b.item(r, Affine3A::IDENTITY, 1.0, false);
     }
@@ -93,6 +96,8 @@ pub fn on_screen(cam: &Camera, w: u32, h: u32, p: Vec3) -> Option<(Vec2, f32)> {
 struct Build<'w> {
     world: &'w World,
     view: View,
+    /// There is something clear in the scene: flat things are seen through it from aside.
+    bent: bool,
     out: Vec<(f32, Sheet)>,
 }
 
@@ -197,6 +202,9 @@ impl Build<'_> {
             half += Vec2::splat(2.5 * dim.ceil().exp2() / per);
         } else if f.kind == FlatKind::Card && f.seed > 0.0 {
             half += Vec2::splat(f.seed * 3.2);
+        } else if f.kind == FlatKind::Pool {
+            // the shadow of what flies falls beside it
+            half += Vec2::splat(f.half.x / POOL_REACH * 0.13);
         }
         // corners on the screen
         let (mut lo, mut hi) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
@@ -258,7 +266,7 @@ impl Build<'_> {
                 tex: f.tex,
                 item: i,
                 over: f.over,
-                pad: 0,
+                room: if self.bent { -1.0 } else { half.x - f.half.x },
             },
         ));
     }
@@ -591,7 +599,8 @@ fn pool(s: &Sheet, images: &[&Image], at: Vec2, color: Vec3) -> Vec4 {
         let gone = (1.0 - ramp((1.3 - t) / 0.55)) * ((d - 0.98) * 10.0).clamp(0.0, 1.0);
         // sharp on the screen, but no sharper than it was worked out
         let wide = (pitch * SPLASH.0 as f32 / (4.0 * POOL_REACH)).clamp(0.3, 1.0);
-        let any = |w: f32| ((w - 0.42 - gone) / wide + 0.5).clamp(0.0, 1.0);
+        // a small pool is drawn softly, but where there is nothing, nothing is drawn
+        let any = |w: f32| ((w - 0.42 - gone) / wide + 0.5).clamp(0.0, 1.0) * (w * 8.0).min(1.0);
         // the last dots before the wall are partly behind it: what little they hold fills
         // all that is on this side
         let (out, close) = (any(sum.w), any(sum.w * (1.0 + 9.0 * ramp((d - 0.86) / 0.1))));
@@ -828,9 +837,28 @@ fn through(s: &Sheet, images: &[&Image], d: &Dot, x: f32, y: f32, f: &mut Film) 
 pub fn paint_one(s: &Sheet, images: &[&Image], dots: &mut [Dot], (x0, y0, x1, y1): (u32, u32, u32, u32)) {
     let wide = (x1 - x0) as usize;
     let [left, top, right, bottom] = frame_of(s);
+    // a turned sheet fills only a part of the frame around it: its four sides are lines
+    let more = s.pitch[0].max(s.pitch[1]) + s.room;
+    let side = |k: usize, sign: f32| {
+        let h = s.half[k] + more;
+        [0, 1, 2].map(|i| h * s.to[2][i] + sign * s.to[k][i])
+    };
+    let sides = [side(0, 1.0), side(0, -1.0), side(1, 1.0), side(1, -1.0)];
     for y in top.max(y0)..bottom.min(y1) {
         let row = (y - y0) as usize * wide;
-        for x in left.max(x0)..right.min(x1) {
+        let (mut from, mut to) = (left as f32, right as f32);
+        if s.room >= 0.0 {
+            for [a, b, c] in sides {
+                // a * x + b * y + c >= 0
+                let at = -(b * (y as f32 + 0.5) + c) / a;
+                if a > 0.0 {
+                    from = from.max(at - 1.0);
+                } else if a < 0.0 {
+                    to = to.min(at + 1.0);
+                }
+            }
+        }
+        for x in (from as u32).max(x0)..(to.max(0.0).ceil() as u32).min(x1) {
             let d = &mut dots[row + (x - x0) as usize];
             let mut f = look(s, images, x as f32 + 0.5, y as f32 + 0.5, d.depth);
             if d.clear > 0.0 {

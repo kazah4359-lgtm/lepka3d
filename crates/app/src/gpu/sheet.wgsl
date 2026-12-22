@@ -8,7 +8,9 @@ struct Sheet {
     half_: vec2f, pitch: vec2f,
     p: f32, seed: f32, glow: f32, level: f32,
     shine: vec3f, kind: u32,
-    tex: u32, item: u32, over: u32, pad: u32,
+    tex: u32, item: u32, over: u32,
+    // how far beyond its half sizes it shows; below 0 anywhere in its frame
+    room: f32,
 }
 
 @group(0) @binding(0) var<uniform> size: vec4f;
@@ -34,9 +36,22 @@ struct Corner {
 
 @vertex
 fn corner(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Corner {
-    let e = sheets[i].edge;
-    let x = select(e.x, e.z, v == 1u || v == 2u || v == 4u);
-    let y = select(e.y, e.w, v == 2u || v == 4u || v == 5u);
+    let s = &sheets[i];
+    let e = (*s).edge;
+    let right = v == 1u || v == 2u || v == 4u;
+    let down = v == 2u || v == 4u || v == 5u;
+    var x = select(e.x, e.z, right);
+    var y = select(e.y, e.w, down);
+    if (*s).room >= 0.0 {
+        // its own corners: a turned sheet fills only a part of the frame around it
+        let h = (*s).half_ + (*s).room + max((*s).pitch.x, (*s).pitch.y);
+        let a = (*s).to0.xyz;
+        let b = (*s).to1.xyz;
+        let c = (*s).to2.xyz;
+        let p = cross(b, c) * select(-h.x, h.x, right) + cross(c, a) * select(h.y, -h.y, down) + cross(a, b);
+        x = p.x / p.z;
+        y = p.y / p.z;
+    }
     return Corner(vec4f(x / size.x * 2.0 - 1.0, 1.0 - y / size.y * 2.0, 0.0, 1.0), i);
 }
 
@@ -252,7 +267,9 @@ fn wave(i: u32, place: vec2f) -> Wave {
     let wide = clamp(pitch * f32(SPLASH.x) / (4.0 * POOL_REACH), 0.3, 1.0);
     // the last dots before the wall are partly behind it: what little they hold fills
     // all that is on this side
-    let any_ = clamp((sum.w * vec2f(1.0, 1.0 + 9.0 * ramp((d - 0.86) / 0.1)) - 0.42 - gone) / wide + 0.5, vec2f(0.0), vec2f(1.0));
+    // a small pool is drawn softly, but where there is nothing, nothing is drawn
+    let much = sum.w * vec2f(1.0, 1.0 + 9.0 * ramp((d - 0.86) / 0.1));
+    let any_ = clamp((much - 0.42 - gone) / wide + 0.5, vec2f(0.0), vec2f(1.0)) * min(much * 8.0, vec2f(1.0));
     w.there = mix(any_.x, any_.y, w.inside);
     if d > 0.9 {
         let near = 0.9 * 2.0 * POOL_REACH / f32(SPLASH.x);

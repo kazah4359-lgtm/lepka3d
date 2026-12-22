@@ -199,12 +199,12 @@ pub const RAYS: u32 = 4;
 /// A frame, ready to be drawn.
 pub type Ready = Vec<(Stage, Camera)>;
 
-pub fn ready(p: &Plan, i: u32, live: bool) -> Result<Ready, String> {
+fn ready(p: &Plan, i: u32) -> Result<Ready, String> {
     let (i, pass) = p.turn(i);
     let mut worlds = p.moments(i)?;
     worlds.iter_mut().for_each(|w| pass.set(w));
-    let cells = cells_for(&worlds[0], live || (worlds.len() > 1 && p.o.fine.is_none()));
-    Stage::moments(worlds, cells, live)
+    let cells = cells_for(&worlds[0], worlds.len() > 1 && p.o.fine.is_none());
+    Stage::moments(worlds, cells, false)
         .into_iter()
         .map(|s| {
             let cam = p.camera(&s)?;
@@ -213,9 +213,28 @@ pub fn ready(p: &Plan, i: u32, live: bool) -> Result<Ready, String> {
         .collect()
 }
 
+/// Several pictures in a row for the graphics card, starting with `at`.
+pub fn ready_all(p: &Plan, at: std::ops::Range<u32>) -> Vec<Result<Ready, String>> {
+    // the pictures of one frame differ in what is behind it alone
+    let worlds: Vec<Result<Vec<World>, String>> = at
+        .clone()
+        .into_par_iter()
+        .map(|i| {
+            let (i, pass) = p.turn(i);
+            let mut w = p.moments(i)?;
+            w.iter_mut().for_each(|w| pass.set(w));
+            Ok(w)
+        })
+        .collect();
+    let (good, bad): (Vec<_>, Vec<_>) = worlds.into_iter().partition(|w| w.is_ok());
+    // frames up to the first mistake come out, then the mistake
+    let with_cameras = |s: Vec<Stage>| s.into_iter().map(|s| p.camera(&s).map(|c| (s, c))).collect();
+    Stage::frames(good.into_iter().flatten().collect()).into_iter().map(with_cameras).chain(bad.into_iter().map(|b| Err(b.err().unwrap()))).collect()
+}
+
 /// A frame drawn by the processor.
 pub fn by_processor(p: &Plan, i: u32) -> Result<Picture, String> {
-    let ready = ready(p, i, false)?;
+    let ready = ready(p, i)?;
     let moments: Vec<Moment> = ready.iter().map(|(stage, cam)| Moment { stage, cam: *cam }).collect();
     let (w, h) = p.size;
     Ok(match p.o.fine {
@@ -248,7 +267,7 @@ pub fn by_card(p: &Plan, card: &mut Card, frames: std::ops::Range<u32>, mut take
             let mut at = all.start;
             while at < all.end {
                 let end = (at + group).min(all.end);
-                let list = (at..end).into_par_iter().map(|i| (i, ready(p, i, true))).collect();
+                let list = (at..end).zip(ready_all(p, at..end)).collect();
                 if send.send(list).is_err() {
                     return;
                 }
@@ -313,6 +332,10 @@ struct Sink {
 }
 
 fn ending(path: &Path) -> &str {
+    // `cuts/0.5-1.2/` is a folder too
+    if path.to_string_lossy().ends_with(['/', '\\']) {
+        return "";
+    }
     path.extension().and_then(|e| e.to_str()).unwrap_or("")
 }
 

@@ -224,6 +224,24 @@ mod tests {
         same("flat", src, &[0.0], (320, 240), 0.01);
     }
 
+    /// Without anything clear in the scene turned things are drawn by their own corners.
+    #[test]
+    fn card_matches_core_turned() {
+        let src = "
+            screen(240, 200)
+            sky(#203050, #102030)
+            picture(\"round.png\", 97) at (60, 130, 0) turn (0, 30, 40) shadow [6, -8, 5, 0.6]
+            picture(\"stripes.png\", 70) at (180, 60, 0) turn (0, 0, 62) blur 4 shadow [4, -4, 3, 0.5]
+            card(150, 9) at (120, 100, 0) turn (0, 0, 35) color #fc6 opacity 0.5
+            card(60, 60) at (190, 150, 0) color #3c8 blur 14
+            card(50, 26) round 12 at (60, 40, 0) turn (0, 0, -20) color #e6f blur 7
+            card(70, 30) round 14 at (120, 170, 0) turn (0, 0, 8) color #fff blur 1.5
+            pool(30, 0.3, \"spots.png\", 2) at (120, 60, 5) turn (0, 0, 25) { picture(\"round.png\", 14) at (12, 8, 0) shadow [2, -2, 2, 0.6] }
+            ball(14) at (30, 100, 20) color #e84
+        ";
+        same("turned", src, &[0.0], (240, 200), 0.01);
+    }
+
     /// Several moments in one frame.
     #[test]
     fn card_matches_core_moving() {

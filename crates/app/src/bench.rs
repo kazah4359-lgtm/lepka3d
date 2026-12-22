@@ -2,10 +2,9 @@
 
 use crate::gpu::card::Card;
 use crate::gpu::clock::STEPS;
-use crate::movie::{Plan, RAYS, by_card, by_processor, ffmpeg, ready};
+use crate::movie::{Plan, RAYS, by_card, by_processor, ffmpeg, ready_all};
 use crate::{Done, Opened, Opts};
 use lepka_core::{Scene, tr};
-use rayon::prelude::*;
 use std::io::Write;
 use std::time::Instant;
 
@@ -90,13 +89,18 @@ pub fn bench(o: &Opts) -> Done {
     );
     let t = Instant::now();
     let group = p.frames.min(8);
-    (0..group).into_par_iter().try_for_each(|k| ready(&p, k * p.frames / group, true).map(|_| ()))?;
-    println!("{}", tr!("Подготовка кадра процессором, по {} сразу: {:.1} мс", "The processor prepares a frame, {} at once, in {:.1} ms", group, ms(t.elapsed().as_secs_f64() / group as f64)));
+    let parts = (p.frames / group).min(4);
+    for k in 0..parts {
+        let from = k * p.frames / parts;
+        ready_all(&p, from..from + group);
+    }
+    println!("{}", tr!("Подготовка кадра процессором, по {} сразу: {:.1} мс", "The processor prepares a frame, {} at once, in {:.1} ms", group, ms(t.elapsed().as_secs_f64() / (group * parts) as f64)));
     let looks = if card.real { 25.min(p.frames) } else { PROBES.min(p.frames) };
     let mut steps = [0.0; STEPS.len()];
     let mut moments = 0;
     for k in 0..looks {
-        let r = ready(&p, k * p.frames / looks, true)?;
+        let i = k * p.frames / looks;
+        let r = ready_all(&p, i..i + 1).remove(0)?;
         moments += r.len();
         let Some(s) = card.timed(&r, p.size, RAYS) else { break };
         steps.iter_mut().zip(s).for_each(|(a, b)| *a += ms(b) / looks as f64);

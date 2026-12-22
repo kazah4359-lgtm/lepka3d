@@ -67,7 +67,7 @@ impl Clock {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         let mut sum = [0.0; STEPS.len()];
         if let Ok(data) = self.out.get_mapped_range(..) {
-            let t: Vec<u64> = data.chunks_exact(8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect();
+            let t: Vec<u64> = data.as_chunks::<8>().0.iter().map(|b| u64::from_le_bytes(*b)).collect();
             for i in 1..looks.len() {
                 let k = STEPS.iter().position(|s| *s == looks[i]).unwrap();
                 sum[k] += t[i].saturating_sub(t[i - 1]) as f64 * self.tick;

@@ -214,8 +214,9 @@ impl Field {
 
     /// Allow for motion: a grid made from this field afterwards holds for `others`
     /// too, which are the same scene at other moments. False when they differ in
-    /// more than places and sizes; then each needs its own grid.
-    pub fn sweep(&mut self, others: &[Field]) -> bool {
+    /// more than places and sizes, or move more than `most` boxes of a grid of 64 on
+    /// average; then each needs its own grid.
+    pub fn sweep(&mut self, others: &[&Field], most: f32) -> bool {
         let alike = |o: &Field| {
             o.code == self.code
                 && o.outline == self.outline
@@ -223,7 +224,7 @@ impl Field {
                 && o.joins.iter().zip(&self.joins).all(|(a, b)| a.op == b.op)
                 && bytemuck::cast_slice::<_, u8>(&o.warps) == bytemuck::cast_slice::<_, u8>(&self.warps)
         };
-        if !others.iter().all(alike) {
+        if !others.iter().all(|o| alike(o)) {
             return false;
         }
         let mut s = Slack {
@@ -257,7 +258,7 @@ impl Field {
         }
         // where most things rush about, boxes that hold for all moments hold too much
         let cell = self.bounds.map_or(1.0, |b| b.size().max_element()) / 64.0;
-        if s.prims.iter().map(|v| (v / cell).min(4.0)).sum::<f32>() > s.prims.len() as f32 * 0.35 {
+        if s.prims.iter().map(|v| (v / cell).min(4.0)).sum::<f32>() > s.prims.len() as f32 * most {
             return false;
         }
         self.slack = Some(s);
