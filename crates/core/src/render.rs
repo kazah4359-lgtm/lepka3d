@@ -122,9 +122,15 @@ impl Stage {
         out
     }
 
-    /// The scene's own camera, or one that fits everything in.
+    /// The scene's own camera, or one that fits everything in. A scene made for a
+    /// screen is seen whole whatever shape the picture has: what is too wide shows
+    /// more on the sides.
     pub fn camera(&self, aspect: f32) -> Camera {
-        self.world.camera.unwrap_or_else(|| self.fit(Vec3::new(0.45, 0.3, 1.0), aspect))
+        let Some(mut cam) = self.world.camera else { return self.fit(Vec3::new(0.45, 0.3, 1.0), aspect) };
+        if let Some((w, h)) = self.world.finish.size {
+            cam.lens *= (w as f32 / h as f32 / aspect).min(1.0);
+        }
+        cam
     }
 
     /// Look at the whole model from a direction.

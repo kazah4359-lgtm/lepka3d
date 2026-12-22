@@ -1,13 +1,15 @@
 //! The live window: the scene moves, the file is watched, and what is dragged
 //! with the mouse is written back into the text.
 
+mod frame;
 mod jobs;
 
 use eframe::{egui, egui_wgpu, wgpu};
-use egui::{Align2, Color32, Key, RichText, Sense, vec2};
+use egui::{Color32, Key, Rect, RichText, Sense, vec2};
 use glam::{Affine3A, Vec3};
 use crate::gpu::{self, Gpu};
 use jobs::{Ask, Job, Talk};
+use lepka_core::shelf::Shelf;
 use lepka_core::diag::{Span, line_col};
 use lepka_core::film::Moment;
 use lepka_core::render::{Stage, cells_for};
@@ -87,6 +89,8 @@ struct Drag {
 
 struct App {
     path: PathBuf,
+    /// Pictures of the scene: they lie next to its file, wherever the window was opened from.
+    shelf: Arc<Shelf>,
     text: String,
     scene: Option<Scene>,
     /// A mistake in the file; a mistake that shows up only at this moment of the clip.
@@ -125,6 +129,8 @@ struct App {
 const WARM: Color32 = Color32::from_rgb(255, 138, 61);
 const RED: Color32 = Color32::from_rgb(255, 107, 107);
 const QUIET: Color32 = Color32::from_rgb(150, 150, 160);
+/// What is around a screen.
+const AROUND: Color32 = Color32::from_rgb(20, 20, 23);
 
 impl App {
     fn new(cc: &eframe::CreationContext, path: PathBuf, text: String) -> Result<App, String> {
@@ -133,6 +139,7 @@ impl App {
         let slow_card = state.adapter.get_info().device_type == wgpu::DeviceType::Cpu;
         cc.egui_ctx.set_theme(egui::Theme::Dark);
         let mut app = App {
+            shelf: Scene::shelf_in(path.parent().unwrap_or(Path::new(""))),
             path,
             text: String::new(),
             scene: None,
@@ -172,7 +179,7 @@ impl App {
     /// Take a new text. When it has a mistake, the last good scene stays on the screen.
     fn read(&mut self, text: String) {
         self.text = text;
-        match Scene::parse(&self.text).and_then(|s| s.at(self.t, &self.knobs).map(|_| s)) {
+        match Scene::parse_in(&self.text, self.shelf.clone()).and_then(|s| s.at(self.t, &self.knobs).map(|_| s)) {
             Ok(s) => {
                 // the selected statement may have moved: look for its name
                 if let (Some(at), Some(old)) = (self.picked, &self.scene) {
@@ -256,8 +263,21 @@ impl App {
         }
     }
 
-    fn camera(&self, stage: &Stage, aspect: f32) -> Camera {
-        self.orbit.map_or_else(|| stage.camera(aspect), |o| o.camera())
+    /// The camera as if the picture took up all of `view`, and the place of the screen in it.
+    fn camera(&self, stage: &Stage, view: Rect) -> (Camera, Option<Rect>) {
+        let screen = stage.world.finish.size.map(|s| frame::place(view, s));
+        let own = stage.camera(screen.unwrap_or(view).aspect_ratio());
+        let mut cam = self.orbit.map_or(own, |o| o.camera());
+        if let Some(s) = screen {
+            cam.lens *= s.width() / view.width();
+        }
+        (cam, screen)
+    }
+
+    /// The view by hand, or the scene's own to start one from.
+    fn turned(&self, stage: &Stage, view: Rect) -> Orbit {
+        let screen = stage.world.finish.size.map_or(view, |s| frame::place(view, s));
+        self.orbit.unwrap_or_else(|| Orbit::of(&stage.camera(screen.aspect_ratio())))
     }
 
     // ------------------------------------------------------------ the picture
@@ -265,14 +285,25 @@ impl App {
     fn view(&mut self, ui: &mut egui::Ui, state: &egui_wgpu::RenderState) {
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let ppp = ui.ctx().pixels_per_point();
-        let aspect = rect.width() / rect.height().max(1.0);
-        self.mouse(ui, rect, &resp, aspect);
+        let paint = ui.painter_at(rect);
+        self.mouse(ui, rect, &resp);
         if self.stale {
             self.compute();
             self.redraw = true;
         }
+        // is it dark around the picture, and how much room is left beside it?
+        let (mut dark, mut beside) = (false, 0.0);
         if let Some(stage) = &self.stage {
-            let full = rect.size() * ppp;
+            let (mut cam, screen) = self.camera(stage, rect);
+            if let Some(s) = screen {
+                (dark, beside) = (true, s.left() - rect.left());
+            }
+            // the scene's own view of a screen is just the picture the clip will have
+            let mut place = rect;
+            if let (Some(s), None) = (screen, self.orbit) {
+                (place, cam) = (s, stage.camera(s.aspect_ratio()));
+            }
+            let full = place.size() * ppp;
             let busy = self.playing || self.drag.is_some() || resp.dragged();
             // a picture that stands still can afford smooth edges
             let most = if self.slow_card { 0.6 } else if busy { 1.0 } else { 2.0 };
@@ -296,7 +327,6 @@ impl App {
                     let mine = |i: u32| at.is_some() && w.path(i).iter().any(|&k| Some(w.items[k as usize].span.start) == at);
                     self.gpu.load(stage, &mine);
                 }
-                let cam = self.camera(stage, aspect);
                 let to = &self.texture.as_ref().unwrap().0;
                 self.gpu.moments(&[Moment { stage, cam }], (size[0], size[1]), 1, true);
                 self.gpu.develop(stage, &cam, 1, to, |_| {});
@@ -312,32 +342,41 @@ impl App {
                 self.stale = false;
                 self.redraw = false;
             }
-            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            ui.painter().image(self.texture.as_ref().unwrap().1, rect, uv, Color32::WHITE);
+            let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            if dark {
+                paint.rect_filled(rect, 0.0, AROUND);
+            }
+            paint.image(self.texture.as_ref().unwrap().1, place, uv, Color32::WHITE);
+            if screen.is_some() && self.orbit.is_some() {
+                let own = stage.camera(1e-6);
+                let (w, h) = stage.world.finish.size.unwrap_or((1, 1));
+                if let Some(c) = frame::corners(&own, h as f32 / w as f32, &cam, rect) {
+                    frame::edge(&paint, c);
+                }
+            }
         }
         if let Some(e) = self.error.as_ref().or(self.slip.as_ref()) {
             let text = ui.painter().layout(e.clone(), egui::FontId::monospace(13.0), Color32::WHITE, rect.width() - 48.0);
             let at = rect.left_top() + vec2(16.0, 16.0);
-            let r = egui::Rect::from_min_size(at, text.size()).expand(8.0);
+            let r = Rect::from_min_size(at, text.size()).expand(8.0);
             ui.painter().rect_filled(r, 6.0, Color32::from_rgba_unmultiplied(120, 20, 20, 235));
             ui.painter().galley(at, text, Color32::WHITE);
         } else if self.undo.is_empty() && self.picked.is_none() {
-            ui.painter().text(
-                rect.left_bottom() + vec2(14.0, -12.0),
-                Align2::LEFT_BOTTOM,
-                tr!(
-                    "Щёлкни по части и тащи. Пустое место крутит вид, колесо приближает, правая кнопка сдвигает.",
-                    "Click a part and drag it. Empty space turns the view, the wheel zooms, the right button slides."
-                ),
-                egui::FontId::proportional(13.0),
-                Color32::from_black_alpha(130),
+            let ink = if dark { Color32::from_white_alpha(150) } else { Color32::from_black_alpha(130) };
+            let text = tr!(
+                "Щёлкни по части и тащи. Пустое место крутит вид, колесо приближает, правая кнопка сдвигает.",
+                "Click a part and drag it. Empty space turns the view, the wheel zooms, the right button slides."
             );
+            // beside an upright screen, not across it
+            let wide = if beside > 120.0 { beside } else { rect.width() } - 28.0;
+            let text = paint.layout(text, egui::FontId::proportional(13.0), ink, wide);
+            paint.galley(rect.left_bottom() + vec2(14.0, -12.0 - text.size().y), text, ink);
         }
     }
 
-    fn mouse(&mut self, ui: &egui::Ui, rect: egui::Rect, resp: &egui::Response, aspect: f32) {
+    fn mouse(&mut self, ui: &egui::Ui, rect: Rect, resp: &egui::Response) {
         let Some(stage) = &self.stage else { return };
-        let cam = self.camera(stage, aspect);
+        let (cam, _) = self.camera(stage, rect);
         let (w, h) = (rect.width().max(1.0) as u32, rect.height().max(1.0) as u32);
         let at = |p: egui::Pos2| (p.x - rect.left(), p.y - rect.top());
         let (r, u, _, k) = cam.basis();
@@ -346,7 +385,7 @@ impl App {
         if resp.hovered() {
             let wheel = ui.input(|i| i.smooth_scroll_delta.y + (i.zoom_delta() - 1.0) * 400.0);
             if wheel != 0.0 {
-                let mut o = self.orbit.unwrap_or(Orbit::of(&cam));
+                let mut o = self.turned(stage, rect);
                 o.dist = (o.dist * (-wheel * 0.0025).exp()).clamp(stage.size * 0.05, stage.size * 60.0);
                 self.orbit = Some(o);
                 self.redraw = true;
@@ -411,7 +450,7 @@ impl App {
         }
         let d = resp.drag_delta();
         if d != egui::Vec2::ZERO {
-            let mut o = self.orbit.unwrap_or(Orbit::of(&cam));
+            let mut o = self.turned(stage, rect);
             if resp.dragged_by(egui::PointerButton::Primary) {
                 o.yaw -= d.x * 0.008;
                 o.pitch = (o.pitch + d.y * 0.008).clamp(-1.5, 1.5);
