@@ -10,9 +10,9 @@ animation come first; parts for printing come later.
 
 1. **Change the existing file.** Never add a copy with a new ending (`_v2`,
    `_new`, `_old`). Remove what your change makes useless.
-2. **One task, one pull request, opened as a draft.** The owner merges. Never
+1. **One task, one pull request, opened as a draft.** The owner merges. Never
    merge your own work and never set up anything that does.
-3. **Tests pass before you push**: the commands below, with no warnings. Do not
+2. **Tests pass before you push**: the commands below, with no warnings. Do not
    switch off, loosen or delete a test to get there. A bug fix comes with a test
    that fails without it.
 4. Look at the pictures you change. Numbers do not show an ugly face.
@@ -105,15 +105,15 @@ examples               scenes; a test keeps them free of remarks
   Windows and macOS build and pass tests in CI, the window there has not been
   opened by hand.
 - Clips on four cores without a card: `pelmen` at 960x540, 120 frames, 66 s with
-  motion blur, 45 s with `--sharp`. A heavy ad frame at 480x1520 takes up to 1.7 s.
+  motion blur, 45 s with `--sharp`. A heavy ad frame at 480x1520 takes about 2 s.
 - Mesa's software driver (25.2) crashes in shader loops that no dot of a group
   enters. The first lines of `dot_` in `field.wgsl` are there for that.
 - The "say what to do" box was tested with a stand-in for `claude`, not with the
   real program. The language itself was tested with a real agent that only had
   the skill and the program (`examples/barista.lepka` is its work).
 - `glow` lights neighbours only in `fine` pictures.
-- Solids cannot be see-through: drops of soup look like beads. No reflections of
-  neighbours outside `fine`.
+- Clear things bend the view in one step, cast full shadows and show at most two
+  more clear things behind them. No reflections of neighbours outside `fine`.
 - The window cannot pick or drag flat things yet.
 - Fast spinning solids keep the light of the first moment while they blur.
 - `twist` and `bend` slow the drawing of what is inside them.
@@ -126,34 +126,30 @@ examples               scenes; a test keeps them free of remarks
 
 Take one, top ones first. Each is done when its check passes.
 
-1. **Glass and water.** `mat(..., clear=0..1)`: with refraction in `fine`, a simple
-   see-through with a bright edge in quick pictures and on the card. Check: a test
-   scene where a line behind a glass ball bends; the guide no longer says that solid
-   things cannot be seen through.
-2. **Sharpness in depth.** `camera(..., focus=point, blur=0.02)`: things nearer or
+1. **Sharpness in depth.** `camera(..., focus=point, blur=0.02)`: things nearer or
    farther than the point get soft, in `film.rs` and `frame.wgsl`. Check: a new test
    shows a soft edge on a near ball and a sharp one in focus; the card matches.
-3. **Grab flat things in the window.** Click and drag pictures as solids are dragged
+2. **Grab flat things in the window.** Click and drag pictures as solids are dragged
    now. Check: a test in `language.rs` for the text, a picture of the window.
-4. **Sound in clips.** `lepka movie --sound music.mp3`, and a variable `beat`
+3. **Sound in clips.** `lepka movie --sound music.mp3`, and a variable `beat`
    from `tempo(120)`. Check: ffprobe finds both streams of equal length; `beat`
    is in the guide and used in `pelmen`.
-5. **Turn and resize by mouse.** Handles around the selected part that write
+4. **Turn and resize by mouse.** Handles around the selected part that write
    `turn` and `size` through `edit.rs`. Check: tests in `language.rs` for the
    text, a picture of the window in the pull request.
-6. **Parts in other files.** `use "hands.lepka"` brings its `shape`s in; the
+5. **Parts in other files.** `use "hands.lepka"` brings its `shape`s in; the
    window watches both files. Check: errors point into the right file.
-7. **A box of ready parts** written in the language itself: hands with fingers,
+6. **A box of ready parts** written in the language itself: hands with fingers,
    shoes, eyes that blink, a mouth for talking, a two-legged walk. Check: a
    character of twenty lines built from them, with a clean report.
-8. **Do feet slide?** The report notices a part that touches the ground and
+7. **Do feet slide?** The report notices a part that touches the ground and
    moves along it. Check: silent for `walk`, speaks when `stride` in the ground's
    motion is changed.
-9. **Lighter meshes.** `lepka mesh --tris 20000` by merging edges where the
+8. **Lighter meshes.** `lepka mesh --tris 20000` by merging edges where the
    surface is flat. Check: the mesh stays closed, the volume changes by less
    than one percent.
-10. **A page for the phone.** `lepka page cat.lepka` writes one HTML file that
+9. **A page for the phone.** `lepka page cat.lepka` writes one HTML file that
     plays the scene in a browser (the core in WebAssembly, the shader in WebGPU).
     Check: it opens in a headless browser and its picture matches `draft`.
-11. **Open other people's models** as something to stand next to: read `.glb`
+10. **Open other people's models** as something to stand next to: read `.glb`
     and turn it into distances on a grid. Check: a cube read back equals `box`.

@@ -176,6 +176,8 @@ mod tests {
             clay(0.3) at (-1, 3.6, 0) { ball(0.4) ball(0.35) at (0.6, 0.1, 0) color #f39 cut ball(0.2) at (0.2, 0.3, 0.3) soft 0.05 paint ball(0.2) at (0.7, 0.2, 0.3) color #fff }
             group at (1, 3.6, 0) { ball(0.5) keep box(0.8, 0.8, 0.8) }
             ball(0.3) at (2.4, 3.8, 0) glow 2 color #f84
+            ball(0.5) at (0.4, 1.2, 1.6) color mat(#cfe8ff, rough=0.06, clear=0.9)
+            egg(0.3, 0.5, 0.2) at (-1.2, 1, 1.8) color #f84 clear 0.6 rough 0.1
         ";
         same("shapes", every_shape, &[0.0], (320, 200), 0.012);
     }
@@ -194,6 +196,8 @@ mod tests {
             picture(\"round.png\", 29) at (230, 190, 40) opacity 0.7 bright 1.2
             card(60, 30) round 8 at (60, 60, 0) color #3c8 shadow [4, -6, 6, 0.5] turn (0, 0, 12)
             ball(24) at (150, 70, 20) color #e84
+            ball(26) at (75, 165, 40) color mat(#ffc040, rough=0.08, clear=0.7)
+            box(40, 40, 12) round 4 at (165, 85, 60) turn (15, 20, 5) color mat(#ffffff, rough=0.05, clear=0.95)
             puff(40, 3) at (165, 60, 25) color #dde opacity 0.8
             steam(80, 120, 0.37, 2) at (250, 110, 0) color #fff opacity 0.9
             light(50) at (60, 60, 0) color #fc6 opacity 0.6

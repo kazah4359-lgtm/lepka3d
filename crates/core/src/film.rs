@@ -33,6 +33,18 @@ pub struct Dot {
     /// Light that spills over the edge of what shines: the halo is made of it.
     pub light: Vec3,
     pub id: u32,
+    /// How much shows through a clear thing here; the rest is about what is behind it.
+    pub clear: f32,
+    /// `paint` without what is behind.
+    pub body: Vec3,
+    /// How far the next solid surface is, and from how many dots aside flat things
+    /// before it are seen.
+    pub deep: f32,
+    pub off: Vec2,
+}
+
+impl Dot {
+    pub const EMPTY: Dot = Dot { paint: Vec3::ZERO, depth: DEEP, light: Vec3::ZERO, id: 0, clear: 0.0, body: Vec3::ZERO, deep: DEEP, off: Vec2::ZERO };
 }
 
 /// Nothing is that far away.
@@ -185,7 +197,7 @@ pub fn frame(moments: &[Moment], w: u32, h: u32, rays: u32, seed: u32) -> Pictur
     let solid = |k: u32, m: &Moment, lens: &Lens, beam: &Beam, mid: Vec3, x: f32, y: f32| -> Dot {
         let d = lens.ray(x, y);
         let Some(q) = m.stage.touch(&m.cam, lens, beam, mid, d) else {
-            return m.stage.nothing(lens, d);
+            return m.stage.nothing(lens, &m.cam, d);
         };
         let then = match back.get(which(k)) {
             Some(b) if q.id != GROUND => b.get(q.id as usize).map(|b| b.transform_point3(q.p)),
@@ -194,9 +206,9 @@ pub fn frame(moments: &[Moment], w: u32, h: u32, rays: u32, seed: u32) -> Pictur
         if let Some(at) = then.and_then(|p| eye.find(&first.cam, p))
             && let Some((paint, light)) = borrow(&base, w, h, at, q.id)
         {
-            return Dot { paint, depth: q.t * d.dot(lens.f), light, id: q.id };
+            return Dot { paint, depth: q.t * d.dot(lens.f), light, id: q.id, ..Dot::EMPTY };
         }
-        m.stage.show(lens, d, &q, first.stage, then.unwrap_or(q.p))
+        m.stage.show(lens, &m.cam, d, &q, first.stage, then.unwrap_or(q.p))
     };
     // what rays can meet in larger squares, to cut smaller ones out of
     let lenses: Vec<Lens> = moments.iter().map(|m| m.stage.lens(&m.cam, w, h)).collect();
@@ -410,6 +422,10 @@ fn borrow(d: &[Dot], w: u32, h: u32, at: Vec2, id: u32) -> Option<(Vec3, Vec3)> 
             }
             let q = &d[(y as u32 * w + x as u32) as usize];
             if q.id == id {
+                // what is behind it moves by itself
+                if q.clear > 0.0 {
+                    return None;
+                }
                 let k = wx * wy + 1e-3;
                 c += q.paint * k;
                 l += q.light * k;

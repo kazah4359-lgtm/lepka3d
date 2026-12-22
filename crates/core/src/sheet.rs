@@ -516,6 +516,18 @@ pub fn line_of(s: &Sheet) -> Option<(Vec2, f32, f32)> {
     Some(((c[0] + c[2]) * 0.5, (s.half[0] - 2.0 * s.p) * per, 15.0 * s.p * per))
 }
 
+/// Add the part of a sheet that is seen through a clear solid: what lies between
+/// its surface and the next solid one.
+fn through(s: &Sheet, images: &[&Image], d: &Dot, x: f32, y: f32, f: &mut Film) {
+    let (x, y) = (x + d.off.x, y + d.off.y);
+    let far = look(s, images, x, y, d.deep);
+    let near = look(s, images, x, y, d.depth);
+    let c = far.c - near.c;
+    // it covers what was behind, and the solid's own light stays in front of it
+    f.c += (c.truncate() * d.clear + d.body * c.w).extend(c.w);
+    f.light = f.light.max(far.light * d.clear);
+}
+
 pub fn paint_one(s: &Sheet, images: &[&Image], dots: &mut [Dot], (x0, y0, x1, y1): (u32, u32, u32, u32)) {
     let wide = (x1 - x0) as usize;
     let [left, top, right, bottom] = frame_of(s);
@@ -523,7 +535,10 @@ pub fn paint_one(s: &Sheet, images: &[&Image], dots: &mut [Dot], (x0, y0, x1, y1
         let row = (y - y0) as usize * wide;
         for x in left.max(x0)..right.min(x1) {
             let d = &mut dots[row + (x - x0) as usize];
-            let f = look(s, images, x as f32 + 0.5, y as f32 + 0.5, d.depth);
+            let mut f = look(s, images, x as f32 + 0.5, y as f32 + 0.5, d.depth);
+            if d.clear > 0.0 {
+                through(s, images, d, x as f32 + 0.5, y as f32 + 0.5, &mut f);
+            }
             if f.c != Vec4::ZERO {
                 lay(d, &f, s.item);
             }
@@ -564,8 +579,17 @@ fn keys(l: &[Sheet]) -> HashMap<Key, u32> {
 
 /// How far the corners of each sheet go from one list to the other, in dots.
 pub fn travel(a: &[Sheet], b: &[Sheet]) -> Vec<f32> {
-    let here = keys(b);
-    keys(a).par_iter().filter_map(|(key, i)| Some(apart(&corners(&a[*i as usize]), &corners(&b[*here.get(key)? as usize])))).collect()
+    let (then, here) = (keys(a), keys(b));
+    // when one of many alike came or went, nobody knows which: leave them out
+    let many = |m: &HashMap<Key, u32>| m.keys().fold(HashMap::new(), |mut n: HashMap<_, u32>, k| {
+        *n.entry((k.0, k.1, k.2)).or_default() += 1;
+        n
+    });
+    let (na, nb) = (many(&then), many(&here));
+    then.par_iter()
+        .filter(|(k, _)| na.get(&(k.0, k.1, k.2)) == nb.get(&(k.0, k.1, k.2)))
+        .filter_map(|(key, i)| Some(apart(&corners(&a[*i as usize]), &corners(&b[*here.get(key)? as usize]))))
+        .collect()
 }
 
 /// Between the moments of a frame most flat things stay where they are, or go so

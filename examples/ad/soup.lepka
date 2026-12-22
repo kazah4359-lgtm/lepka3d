@@ -37,7 +37,7 @@ steam(200, 330, loop * 4 + 0.4, 5) at bowl_at + (40, 130, 0) opacity 0.45
 
 splash: group {
   if drop > 0 { if drop < 0.9 {
-    clay(5) color mat(#ffb63e, rough=0.12) glow 0.2 {
+    clay(7) color mat(#ffa21a, rough=0.12, clear=0.5) glow 0.4 {
       for i in 0..36 {
         let a = 360 * rand(i, 5)
         let v = 60 + 190 * rand(i, 6)

@@ -78,6 +78,7 @@ Order does not matter. They go after the shape (and also after its block).
 | `soft k` | width of the seam with what is above; for `paint`, how blurred its edge is. Overrides `clay` |
 | `color c` | colour or `mat(...)`; children inherit it |
 | `rough` `metal` `glow` | 0 mirror .. 1 chalk; 0 or 1; 0 none, 1 a lit screen, 4 a lamp. Glow lights its neighbours only in `--fine` pictures: add a `lamp` for the live view |
+| `clear` | 0 solid .. 1 clear as water |
 | `mirror x` | also a mirrored copy: eyes, arms, ears. Also `y`, `z` |
 | `round r` | rounds edges (on box, tube, cone, slab) or fattens anything else |
 | `shell t` | hollow with walls `t` thick; open it with `cut` |
@@ -85,8 +86,10 @@ Order does not matter. They go after the shape (and also after its block).
 | `bump (height, freq)` | uneven surface: stone, fur, bark |
 | `show x` | there only while x > 0 |
 
-Solid things cannot be seen through. Glass: a polished solid (`rough=0.05`) or an
-open shell.
+Glass and water: `mat(#e8f6ff, rough=0.05, clear=0.95)`. What is behind shows through,
+bent as by a lens, solids and flat things alike. Drops of soup or juice:
+`mat(#ffa21a, rough=0.12, clear=0.5)` with a little `glow`. The shadow of a clear
+thing is as dark as any other.
 
 ## Flat things
 
@@ -123,7 +126,7 @@ Of two flat things at the same distance the later one is in front.
 - `knob name = 1 from 0 to 2 "Title"`: a slider in the window. Top level only.
 - `shape name(a, b=1) { ... }`: your own shape, used like the others.
 - `for i in 0..12 { ... }`, `if cond { ... } else { ... }`.
-- `mat(color, rough=0.65, metal=0, glow=0)`.
+- `mat(color, rough=0.65, metal=0, glow=0, clear=0)`.
 - Points add and multiply: `hip + (0, 1, 0)`, `p * 2`, `p.y`.
 - `+ - * / % ^`, `< > <= >= == !=` (1 or 0), `&&` and `||`.
 - `"text"` in quotes, and lists `[a, b, c]`: `pick(["a.png", "b.png"], i)`.

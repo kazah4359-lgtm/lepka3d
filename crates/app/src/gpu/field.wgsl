@@ -18,7 +18,7 @@ struct Warp {
     twist: f32, bend: f32, scale: f32, lip: f32,
     ball: vec4f,
 }
-struct Mat { color: vec3f, rough: f32, metal: f32, glow: f32, pad: vec2f }
+struct Mat { color: vec3f, rough: f32, metal: f32, glow: f32, clear: f32, pad: f32 }
 struct Cell { start: u32, len: u32, bound: f32, empty: u32 }
 const FAR_OFF = 2u;
 struct Lamp { at: vec4f, light: vec4f }
@@ -245,12 +245,13 @@ fn run(start: u32, len: u32, at: vec3f) -> f32 {
     return st[0];
 }
 
-struct Surf { d: f32, color: vec3f, look: vec3f, picked: f32 }
+// look: rough, metal, glow, clear
+struct Surf { d: f32, color: vec3f, look: vec4f, picked: f32 }
 
 fn surface(start: u32, len: u32, at: vec3f) -> Surf {
     var st: array<Surf, STACK>;
     var ps: array<vec3f, WARPS>;
-    st[0] = Surf(FAR, vec3f(0.5), vec3f(0.6, 0.0, 0.0), 0.0);
+    st[0] = Surf(FAR, vec3f(0.5), vec4f(0.6, 0.0, 0.0, 0.0), 0.0);
     var n = 0u;
     var np = 0u;
     var p = at;
@@ -260,7 +261,7 @@ fn surface(start: u32, len: u32, at: vec3f) -> Surf {
         switch c >> 29u {
             case 0u: {
                 let m = mats[prims[i].mat_];
-                st[n] = Surf(prim(i, p), m.color, vec3f(m.rough, m.metal, m.glow), f32(prims[i].picked));
+                st[n] = Surf(prim(i, p), m.color, vec4f(m.rough, m.metal, m.glow, m.clear), f32(prims[i].picked));
                 n++;
             }
             case 1u: {
@@ -390,7 +391,11 @@ fn gloss(n: vec3f, v: vec3f, l: vec3f, rough: f32, f0: vec3f) -> vec3f {
     return (f0 + (1.0 - f0) * pow(1.0 - max(dot(v, h), 0.0), 5.0)) * a * a / (q * q) * g;
 }
 
-fn shade(d: vec3f, p: vec3f, n: vec3f, color: vec3f, look: vec3f) -> vec3f {
+// Light from inside the surface, light thrown back at once, and how much the
+// surface throws back of what comes head on.
+struct Lit { inside: vec3f, shine: vec3f, edge: f32 }
+
+fn shade(d: vec3f, p: vec3f, n: vec3f, color: vec3f, look: vec4f) -> Lit {
     let fill = view.ground_y.w;
     let rough = look.x;
     let v = -d;
@@ -406,7 +411,7 @@ fn shade(d: vec3f, p: vec3f, n: vec3f, color: vec3f, look: vec3f) -> vec3f {
     let f = f0 + (1.0 - f0) * pow(1.0 - nv, 5.0) * (1.0 - rough);
     var mirror = sky(r);
     if r.y < 0.0 { mirror = mix(floor_, mirror, max(1.0 + r.y * 4.0, 0.0)); }
-    out += f * mix(mirror, around / fill, rough) * fill * open;
+    var shine = f * mix(mirror, around / fill, rough) * fill * open;
     for (var i = -1; i < i32(view.ahead.w); i++) {
         var l = view.sun_dir.xyz;
         var light = view.sun_light.rgb;
@@ -423,10 +428,13 @@ fn shade(d: vec3f, p: vec3f, n: vec3f, color: vec3f, look: vec3f) -> vec3f {
         let nl = dot(n, l);
         if nl > 0.0 && max(light.r, max(light.g, light.b)) > 0.0 {
             let s = shadow(o, l, soft, far);
-            if s > 0.0 { out += (diffuse + gloss(n, v, l, rough, f0)) * light * nl * s; }
+            if s > 0.0 {
+                out += diffuse * light * nl * s;
+                shine += gloss(n, v, l, rough, f0) * light * nl * s;
+            }
         }
     }
-    return out + color * look.z;
+    return Lit(out + color * look.z, shine, max(f.r, max(f.g, f.b)));
 }
 
 fn tone(light: vec3f) -> vec3f {
@@ -446,58 +454,118 @@ fn tone(light: vec3f) -> vec3f {
 }
 
 struct Seen {
-    color: vec3f,
-    // light for the halo, and how far away the surface is
+    // as a picture file has it
+    paint: vec3f,
+    // light for the halo
     glow: vec3f,
+    // how far away the surface is, and the next one behind a clear thing
     depth: f32,
+    deep: f32,
+    // from how many dots aside flat things between the two are seen
+    off: vec2f,
+    // `paint` without what is behind, and how much shows through
+    body: vec3f,
+    clear: f32,
+}
+
+const LENS = 0.35;
+
+// How far a ray goes inside a body, from a little before its surface.
+fn leave(o: vec3f, d: vec3f, n: vec3f, dot_size: f32) -> f32 {
+    let tiny = view.grid.w * 1e-3;
+    var t = dot_size / max(dot(n, -d), 0.2) + tiny;
+    for (var i = 0; i < 64; i++) {
+        let f = -free(o + d * t, 1e30);
+        if f < tiny { break; }
+        t += max(f, tiny * 4.0);
+    }
+    return t;
 }
 
 fn look_along(d: vec3f) -> Seen {
-    let o = view.origin.xyz;
+    let eye = view.origin.xyz;
     let cone = view.origin.w;
-    var far = 1e30;
-    if view.ground_y.y > 0.0 {
-        let t = (view.ground_y.x - o.y) / d.y;
-        if t > 0.0 { far = t; }
-    }
-    // One surface to light, whether it is a shape or the ground: lighting in two
-    // places would double the shader.
-    var p = o + d * min(far, 1e6);
-    var n = vec3f(0.0, 1.0, 0.0);
-    var color = view.ground.rgb;
-    var look = vec3f(view.ground.w, 0.0, 0.0);
-    var picked = 0.0;
-    var haze = 0.0;
-    let t = trace(o, d, far, cone);
-    if t >= 0.0 {
-        p = o + d * t;
-        let c = cells[cell_index(cell_of(p))];
-        let e = min(max(cone * t * 0.7, view.grid.w * 0.01), view.grid.w * 0.08);
-        n = vec3f(0.0);
-        for (var i = 0; i < 4; i++) {
-            let s = array(vec3f(1.0, -1.0, -1.0), vec3f(-1.0, -1.0, 1.0), vec3f(-1.0, 1.0, -1.0), vec3f(1.0, 1.0, 1.0))[i];
-            n += s * run(c.start, c.len, p + s * e);
+    var o = eye;
+    var out = Seen(vec3f(0.0), vec3f(0.0), 1e30, 1e30, vec2f(0.0), vec3f(0.0), 0.0);
+    // how much of this surface is seen through the clear ones before it
+    var part = 1.0;
+    for (var layer = 0; layer < 3; layer++) {
+        var far = 1e30;
+        if view.ground_y.y > 0.0 {
+            let t = (view.ground_y.x - o.y) / d.y;
+            if t > 0.0 { far = t; }
         }
-        n = normalize(n);
-        let s = surface(c.start, c.len, p);
-        color = s.color;
-        look = s.look;
-        picked = s.picked;
-    } else if far < 1e29 {
-        let r = distance(p.xz, view.middle.xz) / view.ground_y.z;
-        let x = clamp((r - 1.5) / 7.0, 0.0, 1.0);
-        haze = x * x * (3.0 - 2.0 * x);
-    } else {
-        return Seen(sky(d), vec3f(0.0), 1e30);
+        // One surface to light, whether it is a shape or the ground: lighting in two
+        // places would double the shader.
+        var p = o + d * min(far, 1e6);
+        var n = vec3f(0.0, 1.0, 0.0);
+        var color = view.ground.rgb;
+        var look = vec4f(view.ground.w, 0.0, 0.0, 0.0);
+        var picked = 0.0;
+        var haze = 0.0;
+        let t = trace(o, d, far, cone);
+        if t >= 0.0 {
+            p = o + d * t;
+            let c = cells[cell_index(cell_of(p))];
+            let e = min(max(cone * t * 0.7, view.grid.w * 0.01), view.grid.w * 0.08);
+            n = vec3f(0.0);
+            for (var i = 0; i < 4; i++) {
+                let s = array(vec3f(1.0, -1.0, -1.0), vec3f(-1.0, -1.0, 1.0), vec3f(-1.0, 1.0, -1.0), vec3f(1.0, 1.0, 1.0))[i];
+                n += s * run(c.start, c.len, p + s * e);
+            }
+            n = normalize(n);
+            let s = surface(c.start, c.len, p);
+            color = s.color;
+            look = s.look;
+            picked = s.picked;
+        } else if far < 1e29 {
+            let r = distance(p.xz, view.middle.xz) / view.ground_y.z;
+            let x = clamp((r - 1.5) / 7.0, 0.0, 1.0);
+            haze = x * x * (3.0 - 2.0 * x);
+        } else {
+            out.paint += tone(sky(d)) * part;
+            break;
+        }
+        let depth = dot(p - eye, view.ahead.xyz);
+        if layer == 0 { out.depth = depth; }
+        if layer == 1 { out.deep = depth; }
+        let back = sky(normalize(vec3f(d.x, 0.0, d.z)));
+        if haze >= 1.0 {
+            out.paint += tone(back) * part;
+            break;
+        }
+        let lit = shade(d, p, n, color, look);
+        // what is taken in hand gets a warm edge
+        let rim = pow(1.0 - max(dot(n, -d), 0.0), 2.5);
+        let whole = mix(mix(lit.inside + lit.shine, back, haze), vec3f(1.0, 0.45, 0.05), picked * (0.12 + 0.88 * rim));
+        var paint = tone(whole);
+        out.glow += color * look.z * (1.0 - haze) * part;
+        let clear = look.w * (1.0 - look.y) * (1.0 - lit.edge) * (1.0 - haze);
+        if clear <= 0.004 {
+            out.paint += paint * part;
+            break;
+        }
+        // what it throws back stays, the rest gives way to what is behind
+        paint -= tone(lit.inside) * clear;
+        out.paint += paint * part;
+        part *= clear;
+        // a clear thing bends the view as a lens does, see `behind` in render.rs
+        let dot_size = cone * depth;
+        let thick = leave(p, d, n, dot_size);
+        let shift = (n - view.ahead.xyz * dot(n, view.ahead.xyz)) * (thick * -LENS);
+        if layer == 0 {
+            out.body = paint;
+            out.clear = clear;
+            out.off = vec2f(dot(shift, view.right.xyz), -dot(shift, view.up.xyz)) / max(dot_size, 1e-6);
+        }
+        if layer == 2 {
+            out.paint += tone(sky(d)) * part;
+            break;
+        }
+        o = p + d * thick + shift;
+        o += d * (leave(o, d, n, dot_size) + dot_size);
     }
-    let depth = dot(p - o, view.ahead.xyz);
-    let back = sky(normalize(vec3f(d.x, 0.0, d.z)));
-    if haze >= 1.0 { return Seen(back, vec3f(0.0), depth); }
-    let out = mix(shade(d, p, n, color, look), back, haze);
-    // what is taken in hand gets a warm edge
-    let edge = pow(1.0 - max(dot(n, -d), 0.0), 2.5);
-    let shown = mix(out, vec3f(1.0, 0.45, 0.05), picked * (0.12 + 0.88 * edge));
-    return Seen(shown, color * look.z * (1.0 - haze), depth);
+    return out;
 }
 
 @vertex
@@ -508,7 +576,9 @@ fn corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
 struct Out {
     @location(0) paint: vec4f,
     @location(1) light: vec4f,
-    @location(2) depth: f32,
+    // how far, how far behind a clear thing, dots aside
+    @location(2) depth: vec4f,
+    @location(3) body: vec4f,
 }
 
 @fragment
@@ -518,10 +588,10 @@ fn dot_(@builtin(position) at: vec4f) -> Out {
     // and the value it compares with never comes up.
     let all = prims[0].kind ^ joins[0].op ^ posts[0].kind ^ bitcast<u32>(warps[0].lip)
         ^ bitcast<u32>(mats[0].rough) ^ bitcast<u32>(outline[0].x) ^ cells[0].len ^ code[0];
-    if all == 0x7b3c91e5u { return Out(vec4f(0.0), vec4f(0.0), 0.0); }
+    if all == 0x7b3c91e5u { return Out(vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0)); }
     let x = (at.x - 0.5 + view.sky_top.w - view.right.w * 0.5) * view.origin.w;
     let y = (at.y - 0.5 + view.sky_bottom.w - view.up.w * 0.5) * view.origin.w;
     let d = normalize(view.ahead.xyz + view.right.xyz * x - view.up.xyz * y);
     let s = look_along(d);
-    return Out(vec4f(tone(s.color), 1.0), vec4f(s.glow, 1.0), s.depth);
+    return Out(vec4f(s.paint, 1.0), vec4f(s.glow, 1.0), vec4f(s.depth, s.deep, s.off), vec4f(s.body, s.clear));
 }

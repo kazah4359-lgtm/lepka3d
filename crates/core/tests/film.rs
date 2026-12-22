@@ -86,3 +86,20 @@ fn shortcuts_of_motion_do_not_show() {
     assert!(all / 32000.0 < 1.5, "{} steps apart on average", all / 32000.0);
     assert!(far < 640, "{far} dots of 32000 are off");
 }
+
+/// What stands behind a clear body shows through, bent; a body that is not clear hides it.
+#[test]
+fn clear_things_show_what_is_behind() {
+    let src = |clear: f32| format!("screen(160, 120) sky(#fff, #fff) card(8, 120) at (92, 60, 0) color #000 ball(12) at (60, 60, 10) color #0a0 ball(40) at (80, 60, 60) color mat(#fff, rough=0.05, clear={clear})");
+    let p = |clear| draw(vec![world(&src(clear), 0.0)], (160, 120), 4);
+    let (glass, stone) = (p(0.95), p(0.0));
+    // rows cross a black line and a green ball
+    let dark = |p: &Picture, y: u32| (45..116).filter(|x| at(p, *x, y).iter().sum::<i32>() < 200).collect::<Vec<_>>();
+    assert!(dark(&stone, 60).is_empty(), "stone is see-through");
+    let middle = dark(&glass, 60);
+    assert!(!middle.is_empty(), "nothing shows through glass");
+    let near = |l: &[u32]| l.iter().map(|x| *x as f32).sum::<f32>() / l.len() as f32;
+    assert!((near(&middle) - 92.0).abs() > 2.0, "the line is not bent: {}", near(&middle));
+    let green = (45..90).filter(|x| { let c = at(&glass, *x, 60); c[1] > c[0] + 30 && c[1] > c[2] + 30 }).count();
+    assert!(green > 8, "the ball behind is not seen");
+}

@@ -67,6 +67,14 @@ is drawn once, solids are asked again only along edges and where they move, by
 narrow beams of rays that prune the program for themselves, and the light on them
 comes from the first moment.
 
+### Clear things
+
+A clear solid is drawn in two parts: its own light, and what is behind it. The ray
+leaves the body a little aside, by how thick the body is there and how much its
+surface leans, and goes on; flat things in between are looked up from the same place
+aside. That is a lens in one step rather than real refraction, and it costs one more
+ray only where something is clear.
+
 ### Pictures
 
 Real photographs in an ad are worth more than modelled food. So pictures are not
@@ -104,7 +112,7 @@ way out. In the first trial an agent that had never seen the engine built
 What lepka does better today: from words to a moving character in minutes, one
 short file, no rigging, one 16 MB program that needs no screen.
 
-What Blender does and lepka does not: see-through solids and real volumes, images
+What Blender does and lepka does not: true refraction and real volumes, images
 on curved surfaces, hair, cloth, fluids, physics, sharpness in depth, modelling by
 hand in detail, import and export of nearly everything, video editing, and a
 quarter of a century of polish.

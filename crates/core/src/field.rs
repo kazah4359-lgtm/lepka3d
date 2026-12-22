@@ -84,7 +84,8 @@ pub struct GpuMat {
     pub rough: f32,
     pub metal: f32,
     pub glow: f32,
-    pub pad: [f32; 2],
+    pub clear: f32,
+    pub pad: f32,
 }
 
 // An instruction: what to do in the top three bits, which one in the rest.
@@ -176,7 +177,7 @@ struct Slack {
 struct Build<'w> {
     w: &'w World,
     f: Field,
-    mats: HashMap<[u32; 6], u32>,
+    mats: HashMap<[u32; 7], u32>,
     only: Option<&'w dyn Fn(u32) -> bool>,
     /// The first item is measured by itself, even if it cuts or paints.
     lone: bool,
@@ -338,7 +339,7 @@ impl Field {
                     let m = &self.mats[q.mat as usize];
                     st.push(Surf {
                         d: self.prim(q, p),
-                        mat: Mat { color: m.color.into(), rough: m.rough, metal: m.metal, glow: m.glow },
+                        mat: Mat { color: m.color.into(), rough: m.rough, metal: m.metal, glow: m.glow, clear: m.clear },
                         item: q.item,
                     });
                 }
@@ -353,6 +354,7 @@ impl Field {
                         rough: a.mat.rough + (b.mat.rough - a.mat.rough) * w,
                         metal: a.mat.metal + (b.mat.metal - a.mat.metal) * w,
                         glow: a.mat.glow + (b.mat.glow - a.mat.glow) * w,
+                        clear: a.mat.clear + (b.mat.clear - a.mat.clear) * w,
                     };
                     if w > 0.5 {
                         a.item = b.item;
@@ -681,8 +683,8 @@ impl Build<'_> {
     }
 
     fn mat(&mut self, m: &Mat) -> u32 {
-        let g = GpuMat { color: m.color.into(), rough: m.rough, metal: m.metal, glow: m.glow, pad: [0.0; 2] };
-        let key = [m.color.x, m.color.y, m.color.z, m.rough, m.metal, m.glow].map(f32::to_bits);
+        let g = GpuMat { color: m.color.into(), rough: m.rough, metal: m.metal, glow: m.glow, clear: m.clear, pad: 0.0 };
+        let key = [m.color.x, m.color.y, m.color.z, m.rough, m.metal, m.glow, m.clear].map(f32::to_bits);
         *self.mats.entry(key).or_insert_with(|| {
             self.f.mats.push(g);
             self.f.mats.len() as u32 - 1

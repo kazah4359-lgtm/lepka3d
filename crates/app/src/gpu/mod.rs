@@ -39,11 +39,13 @@ struct Frame {
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Colours on the way there.
 const FINE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Distances need more digits.
+const FAR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 
 /// What the shader needs from a graphics card, or why it won't do.
 pub fn limits(adapter: &wgpu::Adapter) -> Result<wgpu::Limits, String> {
     let l = adapter.limits();
-    if l.max_storage_buffers_per_shader_stage < 8 {
+    if l.max_storage_buffers_per_shader_stage < 8 || l.max_color_attachment_bytes_per_sample < 40 {
         return Err(lepka_core::tr!(
             "видеокарта слишком старая: {}. Без неё работают look и shot, а movie считает процессором",
             "this graphics card is too old: {}. look and shot work without one, and movie uses the processor",
@@ -59,6 +61,7 @@ struct Canvas {
     paint: wgpu::TextureView,
     light: wgpu::TextureView,
     depth: wgpu::TextureView,
+    body: wgpu::TextureView,
     sum: [wgpu::TextureView; 2],
     levels: u32,
     /// Halved again and again, then widened back.
@@ -136,7 +139,7 @@ impl Gpu {
         let field_layout = layout("field", &(0..9).map(|i| buffer(i, i == 0, false)).collect::<Vec<_>>());
         let film_layout = layout(
             "sheet",
-            &[buffer(0, true, true), buffer(1, false, true), buffer(2, false, false), buffer(3, false, false), picture(4)],
+            &[buffer(0, true, true), buffer(1, false, true), buffer(2, false, false), buffer(3, false, false), picture(4), picture(5)],
         );
         let frame_layout = layout("frame", &[buffer(0, true, false), picture(1), picture(2)]);
 
@@ -175,7 +178,7 @@ impl Gpu {
             })
         };
         Gpu {
-            field: pipeline(&field_s, &field_layout, "dot_", &[(FINE, None), (FINE, None), (wgpu::TextureFormat::R32Float, None)]),
+            field: pipeline(&field_s, &field_layout, "dot_", &[(FINE, None), (FINE, None), (FAR, None), (FINE, None)]),
             film: pipeline(&film_s, &film_layout, "film", &[(FINE, Some(over)), (FINE, Some(over))]),
             bend: pipeline(&frame_s, &frame_layout, "bend", &[(FINE, Some(add)), (FINE, Some(add))]),
             smaller: pipeline(&frame_s, &frame_layout, "smaller", &[(FINE, None)]),
@@ -302,7 +305,7 @@ impl Gpu {
         let small: Vec<_> = sizes.iter().map(|s| view(s.0, s.1, FINE)).collect();
         // the smallest needs no widening
         let wide: Vec<_> = sizes[..sizes.len() - 1].iter().map(|s| view(s.0, s.1, FINE)).collect();
-        let (paint, light, depth) = (view(w, h, FINE), view(w, h, FINE), view(w, h, wgpu::TextureFormat::R32Float));
+        let (paint, light, depth, body) = (view(w, h, FINE), view(w, h, FINE), view(w, h, FAR), view(w, h, FINE));
         let sum = [view(w, h, FINE), view(w, h, FINE)];
         let bind = |a: &wgpu::TextureView, b: &wgpu::TextureView| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -320,7 +323,7 @@ impl Gpu {
         let down = (0..n).map(|k| if k == 0 { bind(&sum[1], &sum[0]) } else { bind(&small[k - 1], &sum[0]) }).collect();
         let up = (0..n - 1).map(|k| bind(&small[k], if k + 2 == n { &small[n - 1] } else { &wide[k + 1] })).collect();
         let develop = bind(&sum[0], if n == 1 { &small[0] } else { &wide[0] });
-        self.canvas = Some(Canvas { size, paint, light, depth, sum, levels, small, wide, bend, down, up, develop });
+        self.canvas = Some(Canvas { size, paint, light, depth, body, sum, levels, small, wide, bend, down, up, develop });
         self.film_bind = None;
     }
 
@@ -376,11 +379,12 @@ impl Gpu {
                 .map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() })
                 .collect();
             entries.push(wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&c.depth) });
+            entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&c.body) });
             self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("sheet"), layout: &self.film_layout, entries: &entries })
         });
         let mut e = self.device.create_command_encoder(&Default::default());
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-        pass(&mut e, &[&c.paint, &c.light, &c.depth], clear, |p| {
+        pass(&mut e, &[&c.paint, &c.light, &c.depth, &c.body], clear, |p| {
             p.set_pipeline(&self.field);
             p.set_bind_group(0, &*field_bind, &[]);
             p.draw(0..3, 0..1);

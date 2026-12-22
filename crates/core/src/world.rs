@@ -13,11 +13,13 @@ pub struct Mat {
     pub rough: f32,
     pub metal: f32,
     pub glow: f32,
+    /// 0 solid .. 1 clear as water: how much of what is behind shows through.
+    pub clear: f32,
 }
 
 impl Default for Mat {
     fn default() -> Self {
-        Mat { color: Vec3::new(0.62, 0.58, 0.54), rough: 0.65, metal: 0.0, glow: 0.0 }
+        Mat { color: Vec3::new(0.62, 0.58, 0.54), rough: 0.65, metal: 0.0, glow: 0.0, clear: 0.0 }
     }
 }
 
