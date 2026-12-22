@@ -479,7 +479,8 @@ impl App {
             }
             let wide = (ui.available_width() - 190.0).max(80.0);
             ui.spacing_mut().slider_width = wide;
-            if ui.add(egui::Slider::new(&mut self.t, 0.0..=len).show_value(false)).dragged() {
+            let line = ui.add(egui::Slider::new(&mut self.t, 0.0..=len).show_value(false));
+            if line.dragged() || line.changed() {
                 self.playing = false;
                 self.stale = true;
             }

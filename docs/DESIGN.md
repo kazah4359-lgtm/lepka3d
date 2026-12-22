@@ -72,6 +72,17 @@ moment and widens them by how far each thing goes; `again.wgsl` sends rays only
 there. Flat things that stay are drawn once: the farthest ones together with the
 solids, others between moving things as layers (`Runs` in `gpu/mod.rs`).
 
+### One grid for several frames
+
+Making the grid of the solids is most of the processor's work, about 90 ms of one core
+for the letters of an ad, and the card can only wait for it. So frames are made ready
+eight at a time (`Stage::frames`), and while things move by less than a tenth of a box
+on average, one grid is made that holds for all of them: every shape gets as much slack
+as it moves. Where something rushes about, the eight are halved until each part holds.
+The disk is asked about a picture three times a second, not at every use.
+
+`lepka bench ad.lepka` shows what waits for what, by the clocks of both sides.
+
 ### Clear things
 
 A clear solid is drawn in two parts: its own light, and what is behind it. The ray
@@ -99,13 +110,17 @@ on four cores.
 surface would show it, beyond the rim it is mirrored, thin liquid takes the colour
 of the broth and lets some of the table through, and lamps are white only where the
 surface throws them at the camera. So any photograph of soup can be splashed, on
-the processor and on the card alike.
+the processor and on the card alike. Solid pieces would be torn by that, so they stand
+in the block of the pool: `sheet::swim` asks the same moments how the surface leans
+around a piece and moves, tilts and hides it as a whole.
 
 ### See-through pictures
 
 `--clear` draws every frame twice, on black and on white. The difference says how much
-shows through, for edges, smoke and clear things alike, and laid over black or white
-the result is exact.
+shows through, for edges, smoke and clear things alike. Light that is added has no
+place in such a picture; `--light` draws a third time, takes the scene without its light
+away and writes the rest on black. The two laid over anything give what the engine
+would have drawn there (`light_can_be_added_later`).
 
 ### Pictures
 

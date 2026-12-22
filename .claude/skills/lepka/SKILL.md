@@ -48,6 +48,11 @@ shows pictures, steam, soup that splashes over the rim and a blow.
 - Soup, tea, sauce: cut the liquid out of the photo as a square around the inside of the
   bowl and lay `pool(r, after(3), "soup.png")` over it at the moment something lands. Give
   `color` a brighter shade of the broth. That is worth more than any drops made by hand.
+  Eggs, dumplings, carrots in it: paint them out of the liquid's picture and put them into the
+  block, `pool(...) { picture("egg.png", 40) at (30, 20, 0) shadow [2, -3, 3, 0.45] }`, or the
+  wave tears them. `examples/kit/pieces.lepka` has some.
+- A clip to be laid over other video: `--clear -o ad.mov`. With light in it (`light`, `hoop`,
+  `spark`, `glow`) use `--light light.mp4 -o ad.mov` and tell the person to blend the second with "add".
 - Food stays visible: twenty flying pieces are enough, steam at `opacity 0.6` to `1`.
 - What flies should be cut food with edges (strips, cubes, rings), not round and smooth: that
   looks like plastic. Start the pieces all over the plate, not in one point.
