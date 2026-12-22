@@ -149,16 +149,19 @@ impl Stage {
         let mut t = a.min(b).max_element().max(start);
         let end = a.max(b).min_element().min(far);
         let mut lit = 1.0f32;
-        for _ in 0..64 {
+        for _ in 0..96 {
             if t >= end {
                 break;
             }
-            let d = self.body.dist(o + l * t);
-            lit = lit.min(0.5 + 0.5 * d / (soft.max(0.004) * t));
+            let wide = soft.max(0.004) * t;
+            let d = self.body.free(o + l * t, wide);
+            lit = lit.min(0.5 + 0.5 * d / wide);
             if lit <= 0.0 {
                 return 0.0;
             }
-            t += d.abs().max(g.cell * 0.12);
+            // small steps where the edge of the shadow is, or it comes out in stripes
+            let step = if d < wide * 2.0 { 0.5 } else { 1.0 };
+            t += (d.abs() * step).max(g.cell * 0.12);
         }
         lit * lit * (3.0 - 2.0 * lit)
     }
@@ -169,7 +172,7 @@ impl Stage {
         let (mut shut, mut w) = (0.0, 1.0);
         for i in 1..=5 {
             let h = reach * i as f32 / 5.0;
-            shut += (h - self.body.dist(p + n * h)).max(0.0) * w;
+            shut += (h - self.body.free(p + n * h, h)).max(0.0) * w;
             w *= 0.72;
         }
         let ground = self.world.ground.map_or(1.0, |g| {
@@ -302,6 +305,19 @@ impl Stage {
             })
             .collect();
 
+        // a dot much brighter than all its neighbours is grain, not light
+        let lum: Vec<f32> = buf.iter().map(|s| luma(s.light)).collect();
+        for y in 1..h as usize - 1 {
+            for x in 1..w as usize - 1 {
+                let i = y * w as usize + x;
+                let around = [i - 1, i + 1, i - w as usize, i + w as usize, i - w as usize - 1, i - w as usize + 1, i + w as usize - 1, i + w as usize + 1];
+                let most = around.iter().map(|&k| lum[k]).fold(0.0, f32::max) * 1.5 + 0.02;
+                if lum[i] > most {
+                    buf[i].light *= most / lum[i];
+                }
+            }
+        }
+
         for step in [1i32, 2, 4, 8] {
             let from = &buf;
             let next: Vec<Vec3> = (0..(w * h) as i32)
@@ -363,17 +379,29 @@ impl Stage {
                     lit += (diffuse + gloss(n, v, l, mat.rough, f0)) * light * nl;
                 }
             };
-            let sun = &self.world.sun;
-            if sun.light.max_element() > 0.0 {
-                add(in_cone(sun.dir, sun.soft, rng), sun.light, f32::MAX);
-            }
-            for lamp in &self.world.lamps {
-                let to = lamp.at + on_ball(rng) * lamp.radius - here.p;
-                let dist = to.length().max(1e-4);
-                add(to / dist, lamp.light / (dist * dist).max(lamp.radius * lamp.radius), dist);
+            // every light for the surface that is seen, one picked at random for the rest
+            let lights = 1 + self.world.lamps.len();
+            let one = (bounce > 0).then(|| ((rng.next() * lights as f32) as usize).min(lights - 1));
+            for k in 0..lights {
+                if one.is_some_and(|o| o != k) {
+                    continue;
+                }
+                let more = if one.is_some() { lights as f32 } else { 1.0 };
+                if k == 0 {
+                    let sun = &self.world.sun;
+                    if sun.light.max_element() > 0.0 {
+                        add(in_cone(sun.dir, sun.soft, rng), sun.light * more, f32::MAX);
+                    }
+                } else {
+                    let lamp = &self.world.lamps[k - 1];
+                    let to = lamp.at + on_ball(rng) * lamp.radius - here.p;
+                    let dist = to.length().max(1e-4);
+                    add(to / dist, lamp.light * more / (dist * dist).max(lamp.radius * lamp.radius), dist);
+                }
             }
             let lit = through * lit;
-            out += if bounce == 0 { lit } else { lit.min(Vec3::splat(3.0)) };
+            // a rare very bright path would leave a speck
+            out += if bounce == 0 { lit } else { lit.min(Vec3::splat(2.0)) };
             if bounce == 3 {
                 break;
             }
@@ -411,12 +439,23 @@ impl Stage {
                         out += through * self.world.sky_bottom * FILL;
                         break;
                     }
-                    out += (through * next.mat.color * next.mat.glow).min(Vec3::splat(6.0));
+                    out += (through * next.mat.color * next.mat.glow).min(Vec3::splat(3.0));
                     here = next;
                 }
             }
         }
         out
+    }
+}
+
+/// How finely to cut space for a scene. A crowded one is worth more cells: the
+/// programs in them get short. A `live` picture must also build them every frame.
+pub fn cells_for(w: &World, live: bool) -> u32 {
+    let crowded = w.items.iter().filter(|i| matches!(i.what, crate::world::What::Prim(_))).count() > 60;
+    match (live, crowded) {
+        (true, false) => 32,
+        (true, true) | (false, false) => 64,
+        (false, true) => 128,
     }
 }
 
@@ -552,11 +591,18 @@ impl Picture {
         }
     }
 
-    /// Write a line of text with our own letters. `h` is the height of a capital.
-    pub fn text(&mut self, x: f32, y: f32, h: f32, text: &str, c: [u8; 3]) {
+    /// A caption that can be read on any background.
+    pub fn label(&mut self, x: f32, y: f32, h: f32, text: &str) {
+        self.text(x, y, h, 0.2, text, [250, 250, 250]);
+        self.text(x, y, h, 0.075, text, [24, 24, 28]);
+    }
+
+    /// Write a line of text with our own letters. `h` is the height of a capital,
+    /// `thick` is half the width of a stroke, in letter heights.
+    pub fn text(&mut self, x: f32, y: f32, h: f32, thick: f32, text: &str, c: [u8; 3]) {
         let (lines, _) = crate::letters::strokes(text, GAP);
         let half = crate::letters::width(text, GAP) * 0.5;
-        let r = h * 0.075;
+        let r = h * thick;
         for l in &lines {
             for w in l.windows(2) {
                 let p = |q: [f32; 2]| Vec2::new(x + (q[0] + half) * h, y + (1.0 - q[1]) * h);

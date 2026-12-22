@@ -98,6 +98,8 @@ pub const I_UNWARP: u32 = 4;
 /// How deep groups inside groups can go.
 pub const STACK: usize = 24;
 pub const WARPS: usize = 6;
+/// A program longer than this is worth cutting even where there is no surface.
+const LONG: u32 = 12;
 /// The distance reported when there is nothing at all.
 pub const FAR: f32 = 1e6;
 
@@ -165,6 +167,8 @@ struct Build<'w> {
     f: Field,
     mats: HashMap<[u32; 6], u32>,
     only: Option<&'w dyn Fn(u32) -> bool>,
+    /// The first item is measured by itself, even if it cuts or paints.
+    lone: bool,
 }
 
 impl Field {
@@ -174,9 +178,11 @@ impl Field {
 
     /// The field of some items only, in their places. `only` can leave out single items inside.
     pub fn of(w: &World, items: &[u32], only: Option<&dyn Fn(u32) -> bool>) -> Field {
-        let mut b = Build { w, f: Field::default(), mats: HashMap::new(), only };
+        let mut b = Build { w, f: Field::default(), mats: HashMap::new(), only, lone: false };
         let mut bounds = Bounds::NONE;
+        let mut bulge = 0.0;
         let mut any = false;
+        b.lone = items.len() == 1;
         for &i in items {
             // a lone item keeps the place its parents give it
             let up = w.items[i as usize].parent.map_or(Affine3A::IDENTITY, |p| w.to_world(p));
@@ -186,10 +192,10 @@ impl Field {
                 scale *= w.items[k as usize].scale;
                 p = w.items[k as usize].parent;
             }
-            b.member(i, &up, scale, &mut bounds, &mut any, 1, 0);
+            b.member(i, &up, scale, &mut bounds, &mut bulge, &mut any, 1, 0);
         }
         if any && !bounds.is_none() {
-            b.f.bounds = Some(bounds);
+            b.f.bounds = Some(bounds.grow(bulge));
         }
         b.f
     }
@@ -303,17 +309,18 @@ impl Field {
             }
             6 => limb(l, a, b, c),
             7 => {
-                let x = self.outline(q.outline, l.x, l.y) + b;
+                let x = self.outline(q.outline, l.x, l.y, false) + b;
                 let y = l.z.abs() - a + b;
                 (x.max(0.0).powi(2) + y.max(0.0).powi(2)).sqrt() + x.max(y).min(0.0) - b
             }
-            _ => self.outline(q.outline, (l.x * l.x + l.z * l.z).sqrt(), l.y) - b,
+            _ => self.outline(q.outline, (l.x * l.x + l.z * l.z).sqrt(), l.y, true) - b,
         };
         d * q.scale
     }
 
-    /// Signed distance to a closed outline.
-    fn outline(&self, r: [u32; 2], x: f32, y: f32) -> f32 {
+    /// Signed distance to a closed outline. For a lathe the side that lies on the
+    /// axis is not a wall: it only closes the outline.
+    fn outline(&self, r: [u32; 2], x: f32, y: f32, axis: bool) -> f32 {
         let pts = &self.outline[r[0] as usize..(r[0] + r[1]) as usize];
         let mut best = f32::MAX;
         let mut inside = false;
@@ -323,7 +330,9 @@ impl Field {
             let (wx, wy) = (x - a[0], y - a[1]);
             let h = ((wx * ex + wy * ey) / (ex * ex + ey * ey).max(1e-12)).clamp(0.0, 1.0);
             let (dx, dy) = (wx - ex * h, wy - ey * h);
-            best = best.min(dx * dx + dy * dy);
+            if !(axis && a[0] <= 1e-6 && b[0] <= 1e-6) {
+                best = best.min(dx * dx + dy * dy);
+            }
             if (a[1] > y) != (b[1] > y) && x < ex * (y - a[1]) / ey + a[0] {
                 inside = !inside;
             }
@@ -419,13 +428,14 @@ impl Field {
 impl Build<'_> {
     /// Emit item `i` and join it with what the group already has.
     #[allow(clippy::too_many_arguments)]
-    fn member(&mut self, i: u32, up: &Affine3A, up_scale: f32, bounds: &mut Bounds, any: &mut bool, depth: usize, warps: usize) {
+    fn member(&mut self, i: u32, up: &Affine3A, up_scale: f32, bounds: &mut Bounds, bulge: &mut f32, any: &mut bool, depth: usize, warps: usize) {
         let it = &self.w.items[i as usize];
         if self.only.is_some_and(|f| !f(i)) {
             return;
         }
         // cutting, keeping and painting need something to work on
-        if !*any && it.op != Op::Add {
+        let own = if std::mem::take(&mut self.lone) { Op::Add } else { it.op };
+        if !*any && own != Op::Add {
             return;
         }
         if depth >= STACK || warps >= WARPS {
@@ -434,14 +444,20 @@ impl Build<'_> {
         }
         let Some(b) = self.item(i, it, up, up_scale, depth, warps) else { return };
         let k = (it.soft * up_scale).max(0.0);
-        let op = match it.op {
+        let op = match own {
             Op::Add => ADD,
             Op::Cut => CUT,
             Op::Keep => KEEP,
             Op::Paint => PAINT,
         };
-        match it.op {
-            Op::Add => *bounds = bounds.join(b).grow(if *any { k * 0.25 } else { 0.0 }),
+        match own {
+            Op::Add => {
+                *bounds = bounds.join(b);
+                // n shapes melted at one place bulge out by k/4 each, but never by more than k
+                if *any {
+                    *bulge = (*bulge + k * 0.25).min(k.max(*bulge));
+                }
+            }
             Op::Keep => {
                 bounds.min = bounds.min.max(b.min);
                 bounds.max = bounds.max.min(b.max);
@@ -497,16 +513,17 @@ impl Build<'_> {
             }
             What::Group(kids) => {
                 let mut b = Bounds::NONE;
+                let mut bulge = 0.0;
                 let mut any = false;
                 for &k in kids {
-                    self.member(k, &own, own_scale, &mut b, &mut any, depth + 1, warps + usize::from(warped));
+                    self.member(k, &own, own_scale, &mut b, &mut bulge, &mut any, depth + 1, warps + usize::from(warped));
                 }
                 if !any {
                     self.f.code.truncate(code_start);
                     self.f.warps.truncate(warp_at);
                     return None;
                 }
-                b
+                b.grow(bulge)
             }
         };
         if warped {
@@ -820,7 +837,8 @@ impl Grid {
                 .collect();
         }
         let size = n >> 2;
-        let done: Vec<(Vec<(u32, Cell)>, Vec<u32>)> = pieces
+        type Filled = (Vec<(u32, Cell)>, Vec<u32>);
+        let done: Vec<Filled> = pieces
             .into_par_iter()
             .map(|p| {
                 let mut cells = Vec::with_capacity((size * size * size) as usize);
@@ -845,8 +863,9 @@ impl Grid {
         let start = all.len();
         let (v, spread) = f.prune(code, c, r, all);
         let empty = v.abs() > spread;
-        if empty || size == 1 {
-            let len = (all.len() - start) as u32;
+        let len = (all.len() - start) as u32;
+        // empty blocks are cut further while their program is long: soft shadows ask there too
+        if size == 1 || (empty && len <= LONG) {
             // as if the field had slope one: v at the centre, less with every step away
             let v = v.abs() - (spread - r).max(0.0);
             for z in at[2]..at[2] + size {
@@ -933,6 +952,25 @@ impl Body {
         if out > 0.0 { d.max(0.0) + out } else { d }
     }
 
+    /// The distance, or less than that but at least `enough`: in empty space the
+    /// cell often knows without running its program.
+    #[inline]
+    pub fn free(&self, p: Vec3, enough: f32) -> f32 {
+        let g = &self.grid;
+        let q = p.clamp(g.min, g.max());
+        let out = p.distance(q);
+        let c = g.cell_of(q);
+        let cell = &g.cells[g.index(c) as usize];
+        if cell.empty != 0 {
+            let known = cell.bound - q.distance(g.center(c));
+            if known + out >= enough {
+                return known + out;
+            }
+        }
+        let d = self.field.dist(g.program(cell), q);
+        if out > 0.0 { d.max(0.0) + out } else { d }
+    }
+
     pub fn surf(&self, p: Vec3) -> Surf {
         self.field.surf(self.grid.program(self.grid.at(p)), p)
     }
@@ -955,7 +993,8 @@ impl Body {
         let end = a.max(b).min_element().min(t1);
         let floor = g.cell * 1e-3;
         for _ in 0..600 {
-            if !(t < end) {
+            // a ray that misses the box gives NaN here now and then
+            if t.is_nan() || t >= end {
                 return None;
             }
             let p = o + d * t;

@@ -3,7 +3,8 @@
 
 /// Strokes of a glyph and its width. A stroke is a run of points `xy` on a grid
 /// where a digit is 1/6 of the height: `00` is the bottom left, `46` the top
-/// right of an ordinary letter. `~` before a stroke bends it into a smooth line.
+/// right of an ordinary letter. `~` before a stroke bends it into a smooth line,
+/// `@` is an oval.
 fn glyph(c: char) -> Option<(&'static str, f32)> {
     Some(match c {
         ' ' => ("", 2.6),
@@ -30,7 +31,7 @@ fn glyph(c: char) -> Option<(&'static str, f32)> {
         'С' | 'C' => ("~45 36 16 05 01 10 30 41", 4.0),
         'Т' | 'T' => ("06 46|26 20", 4.0),
         'У' => ("06 23|46 10", 4.0),
-        'Ф' => ("20 26|~23 15 05 03 12 23 35 45 43 32 23", 4.4),
+        'Ф' => ("20 26|@0145", 4.0),
         'Х' | 'X' => ("06 40|00 46", 4.0),
         'Ц' => ("06 00 50 5-|46 40", 4.8),
         'Ч' => ("06 04 13 43|46 40", 4.0),
@@ -40,7 +41,7 @@ fn glyph(c: char) -> Option<(&'static str, f32)> {
         'Ы' => ("06 00 20~30 41 42 33 23|23 03|66 60", 6.0),
         'Ь' => ("06 00 20~30 41 42 33 23|23 03", 4.0),
         'Э' => ("~05 16 36 45 41 30 10 01|43 13", 4.0),
-        'Ю' => ("00 06|03 23|~46 25 23 21 40 61 63 65 46", 6.0),
+        'Ю' => ("00 06|03 23|@2066", 6.0),
         'Я' => ("40 46 26~16 05 04 13 23|23 43|23 00", 4.0),
         'D' => ("00 06 16~36 45 41 30 10|10 00", 4.0),
         'F' => ("00 06 46|03 33", 3.8),
@@ -103,8 +104,10 @@ pub fn strokes(text: &str, gap: f32) -> (Vec<Stroke>, Option<char>) {
             continue;
         };
         for part in path.split('|').filter(|p| !p.is_empty()) {
-            if part == "@" {
-                out.push(oval(x, w));
+            if let Some(size) = part.strip_prefix('@') {
+                // `@` is as big as the letter, `@0145` goes from 01 to 45
+                let (lo, hi) = if size.is_empty() { ([x, 0.0], [x + w / 6.0, 1.0]) } else { (point(&size[..2], x), point(&size[2..], x)) };
+                out.push(oval(lo, hi));
                 continue;
             }
             // `a b~c d` is straight up to b and smooth from b on
@@ -154,13 +157,13 @@ fn point(p: &str, x: f32) -> [f32; 2] {
     [x + v(b[0]) / 6.0, v(b[1]) / 6.0]
 }
 
-fn oval(x: f32, w: f32) -> Stroke {
+fn oval(lo: [f32; 2], hi: [f32; 2]) -> Stroke {
     (0..=20)
         .map(|i| {
             let a = std::f32::consts::TAU * i as f32 / 20.0;
             // a little squarer than an ellipse
-            let f = |v: f32| v.signum() * v.abs().powf(0.85);
-            [x + (w * 0.5 + f(a.sin()) * w * 0.5) / 6.0, 0.5 + f(a.cos()) * 0.5]
+            let f = |v: f32| 0.5 + 0.5 * v.signum() * v.abs().powf(0.85);
+            [lo[0] + (hi[0] - lo[0]) * f(a.sin()), lo[1] + (hi[1] - lo[1]) * f(a.cos())]
         })
         .collect()
 }

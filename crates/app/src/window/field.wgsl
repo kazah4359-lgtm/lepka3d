@@ -95,7 +95,7 @@ fn limb(p: vec3f, r1: f32, r2: f32, h: f32) -> f32 {
     return dot(q, vec2f(a, b)) - r1;
 }
 
-fn flat_outline(r: vec2u, p: vec2f) -> f32 {
+fn flat_outline(r: vec2u, p: vec2f, axis: bool) -> f32 {
     var best = 1e30;
     var inside = false;
     var a = outline[r.x + r.y - 1u];
@@ -104,7 +104,7 @@ fn flat_outline(r: vec2u, p: vec2f) -> f32 {
         let e = b - a;
         let w = p - a;
         let d = w - e * clamp(dot(w, e) / max(dot(e, e), 1e-12), 0.0, 1.0);
-        best = min(best, dot(d, d));
+        if !(axis && a.x <= 1e-6 && b.x <= 1e-6) { best = min(best, dot(d, d)); }
         if (a.y > p.y) != (b.y > p.y) {
             if p.x < e.x * (p.y - a.y) / e.y + a.x { inside = !inside; }
         }
@@ -134,8 +134,8 @@ fn prim(i: u32, w: vec3f) -> f32 {
         case 4u: { d = cone(p, v.x, v.y, v.z, v.w); }
         case 5u: { d = length(vec2f(length(p.xz) - v.x, p.y)) - v.y; }
         case 6u: { d = limb(p, v.x, v.y, v.z); }
-        case 7u: { d = pushed(flat_outline((*q).outline, p.xy) + v.y, abs(p.z) - v.x + v.y, v.y); }
-        default: { d = flat_outline((*q).outline, vec2f(length(p.xz), p.y)) - v.y; }
+        case 7u: { d = pushed(flat_outline((*q).outline, p.xy, false) + v.y, abs(p.z) - v.x + v.y, v.y); }
+        default: { d = flat_outline((*q).outline, vec2f(length(p.xz), p.y), true) - v.y; }
     }
     return d * (*q).scale;
 }
@@ -297,11 +297,18 @@ fn surface(start: u32, len: u32, at: vec3f) -> Surf {
     return st[0];
 }
 
-fn dist(p: vec3f) -> f32 {
+// The distance, or less than that but at least `enough`: in empty space the
+// cell often knows without running its program.
+fn free(p: vec3f, enough: f32) -> f32 {
     let lo = view.grid.xyz;
     let q = clamp(p, lo, lo + view.grid.w * view.middle.w);
     let out = distance(p, q);
-    let c = cells[cell_index(cell_of(q))];
+    let at = cell_of(q);
+    let c = cells[cell_index(at)];
+    if c.empty != 0u {
+        let known = c.bound - distance(q, lo + (vec3f(at) + 0.5) * view.grid.w) + out;
+        if known >= enough { return known; }
+    }
     let d = run(c.start, c.len, q);
     return select(d, max(d, 0.0) + out, out > 0.0);
 }
@@ -356,12 +363,14 @@ fn shadow(o: vec3f, l: vec3f, soft: f32, far: f32) -> f32 {
     // most points of the ground never meet the scene's box on their way to the sun
     if !(t < end) { return 1.0; }
     var lit = 1.0;
-    for (var i = 0; i < 64; i++) {
+    for (var i = 0; i < 96; i++) {
         if t >= end { break; }
-        let d = dist(o + l * t);
-        lit = min(lit, 0.5 + 0.5 * d / (max(soft, 0.004) * t));
+        let wide = max(soft, 0.004) * t;
+        let d = free(o + l * t, wide);
+        lit = min(lit, 0.5 + 0.5 * d / wide);
         if lit <= 0.0 { return 0.0; }
-        t += max(abs(d), side * 0.12);
+        // small steps where the edge of the shadow is, or it comes out in stripes
+        t += max(abs(d) * select(1.0, 0.5, d < wide * 2.0), side * 0.12);
     }
     return lit * lit * (3.0 - 2.0 * lit);
 }
@@ -372,7 +381,7 @@ fn openness(p: vec3f, n: vec3f) -> f32 {
     var w = 1.0;
     for (var i = 1; i <= 5; i++) {
         let h = reach * f32(i) / 5.0;
-        shut += max(h - dist(p + n * h), 0.0) * w;
+        shut += max(h - free(p + n * h, h), 0.0) * w;
         w *= 0.72;
     }
     var ground = 1.0;

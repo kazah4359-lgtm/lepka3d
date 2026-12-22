@@ -1,7 +1,7 @@
 //! Clips. Frames are computed one after another, all processor cores on each.
 
 use crate::{Done, Opened, Opts, camera, draw, out_path, save};
-use lepka_core::render::Stage;
+use lepka_core::render::{Stage, cells_for};
 use lepka_core::tr;
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
@@ -52,7 +52,8 @@ pub fn movie(s: &Opened, o: &Opts) -> Done {
     let start = std::time::Instant::now();
     for i in 0..frames {
         let world = s.at(i as f64 / fps, &o.knobs)?;
-        let stage = Stage::new(world, 64);
+        let cells = cells_for(&world, false);
+        let stage = Stage::new(world, cells);
         let cam = match still {
             Some(c) => c,
             None => camera(s, &stage, o, aspect)?,

@@ -10,7 +10,7 @@ use glam::{Affine3A, Vec3};
 use gpu::Gpu;
 use jobs::{Ask, Job, Talk};
 use lepka_core::diag::{Span, line_col};
-use lepka_core::render::Stage;
+use lepka_core::render::{Stage, cells_for};
 use lepka_core::world::{Camera, What, World, linear_to_srgb};
 use lepka_core::{Scene, edit, tr};
 use std::collections::HashMap;
@@ -89,7 +89,9 @@ struct App {
     path: PathBuf,
     text: String,
     scene: Option<Scene>,
+    /// A mistake in the file; a mistake that shows up only at this moment of the clip.
     error: Option<String>,
+    slip: Option<String>,
     seen: Option<std::time::SystemTime>,
     last_look: Instant,
 
@@ -135,6 +137,7 @@ impl App {
             text: String::new(),
             scene: None,
             error: None,
+            slip: None,
             seen: None,
             last_look: Instant::now(),
             knobs: HashMap::new(),
@@ -245,13 +248,11 @@ impl App {
         let Some(scene) = &self.scene else { return };
         match scene.at(self.t, &self.knobs) {
             Ok(w) => {
-                self.stage = Some(Stage::new(w, 32));
-                if self.error.is_some() && Scene::parse(&self.text).is_ok() {
-                    self.error = None;
-                }
+                let cells = cells_for(&w, true);
+                self.stage = Some(Stage::new(w, cells));
+                self.slip = None;
             }
-            // a mistake that shows up only at this moment of the clip
-            Err(d) => self.error = Some(tr!("момент {:.2} с\n{}", "at {:.2} s\n{}", self.t, d.show(&self.name(), &scene.src))),
+            Err(d) => self.slip = Some(tr!("момент {:.2} с\n{}", "at {:.2} s\n{}", self.t, d.show(&self.name(), &scene.src))),
         }
     }
 
@@ -272,7 +273,9 @@ impl App {
         }
         if let Some(stage) = &self.stage {
             let full = rect.size() * ppp;
-            let most = if self.slow_card { 0.5 } else { 1.0 };
+            let busy = self.playing || self.drag.is_some() || resp.dragged();
+            // a picture that stands still can afford smooth edges
+            let most = if self.slow_card { 0.6 } else if busy { 1.0 } else { 2.0 };
             self.sharp = self.sharp.min(most);
             let size = [(full.x * self.sharp) as u32, (full.y * self.sharp) as u32].map(|v| v.clamp(16, 8192));
             let same = self.texture.as_ref().is_some_and(|(t, _)| [t.width(), t.height()] == size);
@@ -298,7 +301,6 @@ impl App {
                 let _ = state.device.poll(wgpu::PollType::wait_indefinitely());
                 // as sharp as the card can manage: smooth while moving, fine when still
                 let took = start.elapsed().as_secs_f32().max(1e-4);
-                let busy = self.playing || self.drag.is_some() || resp.dragged();
                 let goal = if busy { 0.022 } else { 0.25 };
                 let next = (self.sharp * (goal / took).sqrt().clamp(0.5, 1.6)).clamp(0.15, most);
                 if (next / self.sharp - 1.0).abs() > 0.15 {
@@ -311,7 +313,7 @@ impl App {
             let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
             ui.painter().image(self.texture.as_ref().unwrap().1, rect, uv, Color32::WHITE);
         }
-        if let Some(e) = &self.error {
+        if let Some(e) = self.error.as_ref().or(self.slip.as_ref()) {
             let text = ui.painter().layout(e.clone(), egui::FontId::monospace(13.0), Color32::WHITE, rect.width() - 48.0);
             let at = rect.left_top() + vec2(16.0, 16.0);
             let r = egui::Rect::from_min_size(at, text.size()).expand(8.0);
@@ -414,6 +416,11 @@ impl App {
             } else {
                 o.look += (u * d.y - r * d.x) * dot * o.dist;
             }
+            if let Some(g) = stage.world.ground {
+                // stay above the ground: from below there is nothing to see
+                let lowest = ((g.y - o.look.y) / o.dist).clamp(-1.0, 1.0).asin() + 0.02;
+                o.pitch = o.pitch.max(lowest.min(1.5));
+            }
             self.orbit = Some(o);
             self.redraw = true;
         }
@@ -495,7 +502,7 @@ impl App {
     fn ask(&mut self, ctx: &egui::Context) {
         let words = self.words.trim().to_string();
         let picked = self.node().map(|n| {
-            (n.label.clone().unwrap_or(n.kind.clone()), line_col(&self.text, n.span.start as usize).0)
+            (n.label.clone().unwrap_or(n.kind.clone()), line_col(self.scene.as_ref().map_or(&self.text, |s| &s.src), n.span.start as usize).0)
         });
         self.log.push((QUIET, words.clone()));
         let c = ctx.clone();
@@ -562,14 +569,14 @@ impl App {
     fn part_box(&mut self, ui: &mut egui::Ui) {
         let Some(n) = self.node().cloned() else { return };
         let Some(stage) = &self.stage else { return };
-        let Some(item) = stage.world.items.iter().find(|i| i.span.start == n.span.start) else { return };
+        let Some(item) = stage.world.items.iter().find(|i| !i.inner && i.span.start == n.span.start) else { return };
         let (color, place) = (item.mat.color, item.place);
-        let line = line_col(&self.text, n.span.start as usize).0;
+        let Some(scene) = &self.scene else { return };
+        let line = line_col(&scene.src, n.span.start as usize).0;
         ui.horizontal(|ui| {
             ui.label(RichText::new(n.label.as_ref().unwrap_or(&n.kind)).color(WARM).strong().size(15.0));
             ui.label(RichText::new(tr!("строка {}", "line {}", line)).color(QUIET));
         });
-        let Some(scene) = &self.scene else { return };
         let mut new = None;
         ui.horizontal(|ui| {
             ui.label(tr!("Место", "Place"));
@@ -619,7 +626,7 @@ impl App {
             if let Some(l) = &it.label
                 && !rows.iter().any(|r| r.0 == it.span.start)
             {
-                rows.push((it.span.start, l.clone(), w.path(i as u32).len()));
+                rows.push((it.span.start, l.clone(), levels(w, i as u32).len()));
             }
         }
         rows.sort_by_key(|r| r.0);
@@ -706,15 +713,21 @@ impl eframe::App for App {
     }
 }
 
-/// The first click takes the whole thing, the next one on the same spot goes a level deeper.
-fn next_pick(w: &World, item: u32, now: Option<u32>) -> Option<u32> {
-    let mut levels: Vec<u32> = Vec::new();
+/// Statements around an item, the outermost first. `mirror` makes several items of one statement.
+fn levels(w: &World, item: u32) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
     for i in w.path(w.written(item)) {
         let s = w.items[i as usize].span.start;
-        if !levels.contains(&s) {
-            levels.push(s);
+        if !out.contains(&s) {
+            out.push(s);
         }
     }
+    out
+}
+
+/// The first click takes the whole thing, the next one on the same spot goes a level deeper.
+fn next_pick(w: &World, item: u32, now: Option<u32>) -> Option<u32> {
+    let levels = levels(w, item);
     let k = now.and_then(|n| levels.iter().position(|l| *l == n)).map_or(0, |k| (k + 1) % levels.len());
     levels.get(k).copied()
 }

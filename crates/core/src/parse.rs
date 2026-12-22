@@ -288,6 +288,9 @@ impl Parser<'_> {
             let next_ok = matches!(self.peek2(), Tok::P("(" | ":" | "{")) || WORDS.contains(&w.as_str());
             if same_line && !next_ok {
                 let help = match closest(&w, PROPS.iter().copied()) {
+                    _ if ["opacity", "alpha", "transparent", "transparency", "glass"].contains(&w.as_str()) => {
+                        tr!("прозрачности в движке пока нет", "the engine has no transparency yet")
+                    }
                     Some(p) => tr!("может быть, `{}`?", "did you mean `{}`?", p),
                     None => tr!("свойства: {}", "properties: {}", PROPS.join(", ")),
                 };
@@ -343,8 +346,7 @@ impl Parser<'_> {
 
     fn binary(&mut self, min: u8) -> Res<Expr> {
         let mut left = self.unary()?;
-        loop {
-            let Tok::P(op) = *self.peek() else { break };
+        while let Tok::P(op) = *self.peek() {
             let (power, right_power) = match op {
                 "==" | "!=" | "<" | ">" | "<=" | ">=" => (1, 2),
                 "+" | "-" => (3, 4),

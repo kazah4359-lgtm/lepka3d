@@ -4,8 +4,8 @@ mod movie;
 mod window;
 
 use lepka_core::diag::Diag;
-use lepka_core::field::Body;
-use lepka_core::render::{Picture, SIDES, Stage};
+use lepka_core::field::{Body, Field};
+use lepka_core::render::{Picture, SIDES, Stage, cells_for};
 use lepka_core::world::{Camera, World};
 use lepka_core::{Scene, look, tr};
 use std::collections::HashMap;
@@ -54,7 +54,7 @@ fn help() -> String {
   --size 1280x720  размер картинки
   --fine 64        честный свет, 64 луча на точку (без числа 48)
   --from front     вид: front, right, back, left, top, corner или x,y,z
-  --focus голова   показать крупно одну часть
+  --focus голова   показать крупно одну часть (для look: стороны только её)
   --set рост=1.2   повернуть ручку
   --detail 256     для сетки: сколько шагов по самой длинной стороне
   --mm 10          для .stl: сколько миллиметров в единице
@@ -75,7 +75,7 @@ fn help() -> String {
   --size 1280x720  picture size
   --fine 64        real light, 64 rays per dot (48 without a number)
   --from front     view: front, right, back, left, top, corner or x,y,z
-  --focus head     show one part up close
+  --focus head     show one part up close (with look: the sides of it alone)
   --set height=1.2 turn a knob
   --detail 256     for a mesh: steps along the longest side
   --mm 10          for .stl: millimetres in one unit
@@ -164,11 +164,11 @@ impl Opened {
         let scene = Scene::parse(&src).map_err(|d| d.show(&path.display().to_string(), &src))?;
         Ok(Opened { path: path.into(), scene })
     }
-    pub fn told(&self, d: Box<Diag>) -> String {
+    pub fn told(&self, d: &Diag) -> String {
         d.show(&self.path.display().to_string(), &self.scene.src)
     }
     pub fn at(&self, t: f64, knobs: &HashMap<String, f64>) -> Result<World, String> {
-        self.scene.at(t, knobs).map_err(|d| self.told(d))
+        self.scene.at(t, knobs).map_err(|d| self.told(&d))
     }
 }
 
@@ -257,7 +257,7 @@ fn new(o: &Opts) -> Done {
 
 fn check(o: &Opts, pictures: bool) -> Done {
     let s = open(o)?;
-    let r = look::report(&s.scene.stmts, &s.scene.src, o.time, &o.knobs).map_err(|d| s.told(d))?;
+    let r = look::report(&s.scene.stmts, &s.scene.src, o.time, &o.knobs).map_err(|d| s.told(&d))?;
     say(&r.text(&s.path.display().to_string(), &s.scene.src));
     // a mistake may wait in the middle of the clip
     let len = s.at(0.0, &o.knobs)?.length;
@@ -266,22 +266,29 @@ fn check(o: &Opts, pictures: bool) -> Done {
         s.at(t, &o.knobs).map_err(|e| tr!("в момент {:.2} с:\n{}", "at {:.2} s:\n{}", t, e))?;
     }
     if pictures {
-        let p = look::sheet(&s.scene.stmts, o.time, &o.knobs).map_err(|d| s.told(d))?;
+        let only = if o.focus.is_some() { focus(&s, &Stage::new(s.at(o.time, &o.knobs)?, 32), o)? } else { None };
+        let p = look::sheet(&s.scene.stmts, o.time, &o.knobs, only).map_err(|d| s.told(&d))?;
         save(&out_path(&s, o, "look.png"), &p.png())?;
     }
     Ok(())
 }
 
+/// The part named with `--focus`.
+fn focus(s: &Opened, stage: &Stage, o: &Opts) -> Result<Option<u32>, String> {
+    let Some(name) = &o.focus else { return Ok(None) };
+    match look::find(stage, name) {
+        Some(i) => Ok(Some(i)),
+        None => Err(tr!("в {} нет части с именем `{}`", "{} has no part called `{}`", s.path.display(), name)),
+    }
+}
+
 /// The camera asked for on the command line, or the scene's own.
 pub fn camera(s: &Opened, stage: &Stage, o: &Opts, aspect: f32) -> Result<Camera, String> {
-    if let Some(name) = &o.focus {
-        let w = &stage.world;
-        let items: Vec<u32> = (0..w.items.len() as u32).filter(|&i| w.items[i as usize].label.as_deref() == Some(name)).collect();
-        let Some(&first) = items.first() else {
-            return Err(tr!("в {} нет части с именем `{}`", "{} has no part called `{}`", s.path.display(), name));
-        };
-        let part = Stage::with(w.clone(), lepka_core::field::Field::of(w, &[first], None), 8);
-        return Ok(part.fit(o.from.unwrap_or(glam::Vec3::new(0.35, 0.2, 1.0)), aspect));
+    if let Some(item) = focus(s, stage, o)? {
+        return Ok(match o.from {
+            Some(from) => Stage::with(stage.world.clone(), Field::of(&stage.world, &[item], None), 8).fit(from, aspect),
+            None => look::close_up(stage, item, aspect),
+        });
     }
     Ok(o.from.map_or_else(|| stage.camera(aspect), |f| stage.fit(f, aspect)))
 }
@@ -296,7 +303,8 @@ pub fn draw(stage: &Stage, cam: &Camera, (w, h): (u32, u32), fine: Option<u32>, 
 fn shot(o: &Opts) -> Done {
     let s = open(o)?;
     let world = s.at(o.time, &o.knobs)?;
-    let stage = Stage::new(world, 64);
+    let cells = cells_for(&world, false);
+    let stage = Stage::new(world, cells);
     let size = o.size.unwrap_or((1280, 720));
     let cam = camera(&s, &stage, o, size.0 as f32 / size.1 as f32)?;
     save(&out_path(&s, o, "png"), &draw(&stage, &cam, size, o.fine, 1).png())
@@ -305,7 +313,7 @@ fn shot(o: &Opts) -> Done {
 fn mesh(o: &Opts) -> Done {
     let s = open(o)?;
     let world = s.at(o.time, &o.knobs)?;
-    let body = Body::new(lepka_core::field::Field::new(&world), 32);
+    let body = Body::new(Field::new(&world), 32);
     let m = lepka_core::mesh::mesh(&body, o.detail.div_ceil(32));
     if m.tris.is_empty() {
         return Err(tr!("в сцене нет ни одной фигуры", "there are no shapes in the scene"));
