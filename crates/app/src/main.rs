@@ -62,6 +62,8 @@ fn help() -> String {
   --part 2-3.5     только эти секунды ролика
   --sharp          ролик без размытия того, что движется
   --clear          без фона: прозрачный .png, а ролик в .mov (ProRes 4444) или в папку картинок (-o кадры/)
+  --light свет.mp4 вместе с --clear: свет (light, spark, hoop, ореол) отдельным файлом на чёрном,
+                   его накладывают в режиме «сложение» (add)
   --cpu, --card    рисовать процессором или видеокартой (сам берёт карту, если она есть)
   --detail 256     для сетки: сколько шагов по самой длинной стороне
   --mm 10          для .stl: сколько миллиметров в единице
@@ -89,6 +91,8 @@ fn help() -> String {
   --sharp          a clip without motion blur
   --clear          nothing behind the scene: a see-through .png, and for clips a .mov (ProRes 4444)
                    or a folder of pictures (-o frames/)
+  --light light.mp4  with --clear: the light (light, spark, hoop, halo) in a file of its own, on
+                   black, to lay it over by adding
   --cpu, --card    draw with the processor or the graphics card (takes a real card by itself)
   --detail 256     for a mesh: steps along the longest side
   --mm 10          for .stl: millimetres in one unit
@@ -115,6 +119,8 @@ pub struct Opts {
     pub card: Option<bool>,
     /// Nothing behind the scene: the picture is see-through there.
     pub clear: bool,
+    /// Where the light goes when it is kept apart from the rest.
+    pub light: Option<PathBuf>,
     /// Only this part of the clip, in seconds.
     pub part: Option<(f64, f64)>,
 }
@@ -151,6 +157,7 @@ fn options(args: &[String]) -> Result<Opts, String> {
         let num = || v.parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(bad);
         match a {
             "-o" | "--out" => o.out = Some(v.into()),
+            "--light" => (o.light, o.clear) = (Some(v.into()), true),
             "--time" | "-t" => o.time = num()?,
             "--fps" => o.fps = Some(num()?.clamp(1.0, 120.0)),
             "--detail" => o.detail = num()?.clamp(16.0, 2048.0) as u32,
@@ -339,21 +346,23 @@ pub fn draw(stage: &Stage, cam: &Camera, (w, h): (u32, u32), fine: Option<u32>, 
 
 fn shot(o: &Opts) -> Done {
     let s = open(o)?;
-    let draw_on = |bare: Option<f32>| -> Result<Picture, String> {
+    let mut size = (0, 0);
+    let mut draw_on = |pass: &movie::Pass| -> Result<Vec<[u8; 3]>, String> {
         let mut world = s.at(o.time, &o.knobs)?;
-        world.finish.bare = bare;
+        pass.set(&mut world);
         let cells = cells_for(&world, false);
         let stage = Stage::new(world, cells);
-        let size = movie::size_of(o, &stage.world, (1280, 720));
+        size = movie::size_of(o, &stage.world, (1280, 720));
         let cam = camera(&s, &stage, o, size.0 as f32 / size.1 as f32)?;
-        Ok(draw(&stage, &cam, size, o.fine, 1))
+        Ok(draw(&stage, &cam, size, o.fine, 1).rgb)
     };
-    let path = out_path(&s, o, "png");
-    if o.clear {
-        let black = draw_on(Some(0.0))?;
-        return save(&path, &Picture::png_clear(&black.cut_out(&draw_on(Some(1.0))?), black.w, black.h));
+    let (frame, light) = movie::join(movie::Pass::of(o).iter().map(&mut draw_on).collect::<Result<_, _>>()?);
+    movie::warn_light(&s, o, 0.0);
+    save(&out_path(&s, o, "png"), &frame.png(size))?;
+    if let (Some(path), Some(l)) = (&o.light, light) {
+        save(path, &l.png(size))?;
     }
-    save(&path, &draw_on(None)?.png())
+    Ok(())
 }
 
 fn mesh(o: &Opts) -> Done {

@@ -250,9 +250,17 @@ fn wave(i: u32, place: vec2f) -> Wave {
     }
     let gone = (1.0 - ramp((1.3 - t) / 0.55)) * clamp((d - 0.98) * 10.0, 0.0, 1.0);
     let wide = clamp(pitch * f32(SPLASH.x) / (4.0 * POOL_REACH), 0.3, 1.0);
-    w.there = clamp((sum.w - 0.42 - gone) / wide + 0.5, 0.0, 1.0);
+    // the last dots before the wall are partly behind it: what little they hold fills
+    // all that is on this side
+    let any_ = clamp((sum.w * vec2f(1.0, 1.0 + 9.0 * ramp((d - 0.86) / 0.1)) - 0.42 - gone) / wide + 0.5, vec2f(0.0), vec2f(1.0));
+    w.there = mix(any_.x, any_.y, w.inside);
     if d > 0.9 {
-        w.dark = clamp((wet_at(start, one_, own * (at + vec2f(-0.05, 0.09))) - 0.2) / 0.6, 0.0, 1.0) * 0.36 * max(1.0 - 2.0 * gone, 0.0);
+        let near = 0.9 * 2.0 * POOL_REACH / f32(SPLASH.x);
+        var above = 0.0;
+        for (var n = 0; n < 4; n++) {
+            above += wet_at(start, one_, own * (at + vec2f(-0.05, 0.09) + (vec2f(f32(n & 1), f32(n >> 1u)) * 2.0 - 1.0) * near));
+        }
+        w.dark = clamp((above * 0.25 - 0.06) / 0.6, 0.0, 1.0) * 0.36 * max(1.0 - 2.0 * gone, 0.0);
     }
     w.nz = sqrt(max(1.0 - dot(w.lean, w.lean), 0.04));
     w.fly = clamp(max((high - 0.62) / 0.7, (d - 0.95) * 4.0), 0.0, 1.0) * rough;
@@ -289,6 +297,38 @@ fn dress(i: u32, w: Wave, c_: vec3f, color: vec3f) -> vec4f {
 
 fn edge(d: f32, pitch: f32) -> f32 {
     return clamp(d / pitch + 0.5, 0.0, 1.0);
+}
+
+// What share of a bell curve lies below each `x` of its widths.
+fn bell(x: vec4f) -> vec4f {
+    let a = abs(x) * 0.70710678;
+    let d = 1.0 + (0.278393 + (0.230389 + (0.000972 + 0.078108 * a) * a) * a) * a;
+    let far = 0.5 / (d * d * d * d);
+    return select(far, 1.0 - far, x > vec4f(0.0));
+}
+
+// A rectangle with corners rounded by `r`, blurred by a bell curve `soft` wide.
+// `d` is how far from its edge the place is.
+fn soft_card(at: vec2f, h: vec2f, r: f32, d: f32, soft: f32) -> f32 {
+    let round_ = ramp((soft - 0.12 * r) / (0.13 * r + 1e-9));
+    let line = bell(vec4f(-d / soft)).x;
+    if round_ <= 0.0 { return line; }
+    // the middle is a plain rectangle, the round ends are a few narrower ones
+    let m = bell(vec4f(at.x + h.x, at.x - h.x, at.y + h.y - r, at.y - h.y + r) / soft);
+    var sum = (m.x - m.y) * (m.z - m.w);
+    if r > 0.0 {
+        const STEPS = 8;
+        let turn_ = 1.57079633 / f32(STEPS);
+        var a = m.wz;
+        for (var k = 0; k < STEPS; k++) {
+            let y = h.y - r + r * sin(f32(k + 1) * turn_);
+            let x = h.x - r + r * cos((f32(k) + 0.5) * turn_);
+            let b = bell(vec4f(at.x + x, at.x - x, at.y - y, at.y + y) / soft);
+            sum += (b.x - b.y) * (a.x - b.z + b.w - a.y);
+            a = b.zw;
+        }
+    }
+    return mix(line, sum, round_);
 }
 
 fn soft_cut(far: f32, depth: f32, soft: f32) -> f32 {
@@ -333,11 +373,11 @@ fn look(i: u32, x: f32, y: f32, far: f32) -> Film {
             let e = abs(vec2f(u, v)) - h + r;
             let d = length(max(e, vec2f(0.0))) + min(max(e.x, e.y), 0.0) - r;
             var cover = 0.0;
+            let pitch = max((*s).pitch.x, (*s).pitch.y);
             if (*s).seed > 0.0 {
-                let k = clamp(0.5 - d / (4.0 * (*s).seed), 0.0, 1.0);
-                cover = k * k * (3.0 - 2.0 * k);
+                cover = soft_card(vec2f(u, v), h, r, d, length(vec2f((*s).seed, 0.3 * pitch)));
             } else {
-                cover = edge(-d, max((*s).pitch.x, (*s).pitch.y));
+                cover = edge(-d, pitch);
             }
             solid *= cover * cut_;
             return Film(vec4f(color * solid, solid), glow);

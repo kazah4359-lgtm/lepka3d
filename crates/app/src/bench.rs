@@ -20,7 +20,7 @@ pub fn bench(o: &Opts) -> Done {
     let world = s.at(0.0, &o.knobs)?;
     let mut own = o.clone();
     own.size = Some(o.size.or(world.finish.size).unwrap_or((1920, 1080)));
-    let p = Plan::new(&s, &own)?;
+    let p = Plan::new(&s, &own, true)?;
     let clip = p.frames as f64 / p.fps;
     println!(
         "{}",

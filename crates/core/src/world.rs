@@ -84,6 +84,10 @@ impl FlatKind {
     pub fn turns_to_camera(self) -> bool {
         matches!(self, FlatKind::Puff | FlatKind::Light | FlatKind::Spark | FlatKind::Steam)
     }
+    /// These are added to what is behind them instead of covering it.
+    pub fn is_light(self) -> bool {
+        matches!(self, FlatKind::Light | FlatKind::Spark | FlatKind::Hoop)
+    }
 }
 
 pub const NO_PICTURE: u32 = u32::MAX;
@@ -290,6 +294,24 @@ impl World {
     /// are written, the first one along the top edge, the second along the bottom.
     pub fn backdrop(&self) -> bool {
         self.finish.size.is_some() && self.ground.is_none()
+    }
+
+    /// Is there anything that only adds light to what is behind it?
+    pub fn has_light(&self) -> bool {
+        self.items.iter().any(|i| match &i.what {
+            What::Flat(f) if f.kind.is_light() => i.air.opacity > 0.0,
+            _ => i.mat.glow > 0.0 && self.finish.halo > 0.0,
+        })
+    }
+
+    /// Take all such light away.
+    pub fn unlight(&mut self) {
+        self.finish.halo = 0.0;
+        for i in &mut self.items {
+            if matches!(&i.what, What::Flat(f) if f.kind.is_light()) {
+                i.air.opacity = 0.0;
+            }
+        }
     }
 
     /// The nearest thing a person wrote by hand, for an item the engine may have built.

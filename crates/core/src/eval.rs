@@ -752,7 +752,7 @@ impl<'a> Eval<'a> {
                     return Err(Diag::help(
                         sp,
                         tr!("не умею лепить символ «{}»", "I cannot shape the character `{}`", c),
-                        tr!("есть русские и латинские буквы, цифры и . , ! ? - + : / ( ) & % # * =", "there are Latin and Russian letters, digits and . , ! ? - + : / ( ) & % # * ="),
+                        tr!("есть русские и латинские буквы, цифры и {}", "there are Latin and Russian letters, digits and {}", crate::letters::signs()),
                     ));
                 }
                 let mut kids = Vec::new();

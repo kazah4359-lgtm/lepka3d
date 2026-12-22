@@ -196,7 +196,7 @@ impl Build<'_> {
             dim = (f.seed * per / BLUR).max(1.0).log2().min(img.levels.len() as f32 - 1.0);
             half += Vec2::splat(2.5 * dim.ceil().exp2() / per);
         } else if f.kind == FlatKind::Card && f.seed > 0.0 {
-            half += Vec2::splat(f.seed * 2.5);
+            half += Vec2::splat(f.seed * 3.2);
         }
         // corners on the screen
         let (mut lo, mut hi) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
@@ -315,12 +315,8 @@ pub fn look(s: &Sheet, images: &[&Image], x: f32, y: f32, far: f32) -> Film {
             let r = s.p.min(hx.min(hy));
             let e = Vec2::new(u.abs() - hx + r, v.abs() - hy + r);
             let d = e.max(Vec2::ZERO).length() + e.max_element().min(0.0) - r;
-            let cover = if s.seed > 0.0 {
-                let k = (0.5 - d / (4.0 * s.seed)).clamp(0.0, 1.0);
-                k * k * (3.0 - 2.0 * k)
-            } else {
-                edge(-d, s.pitch[0].max(s.pitch[1]))
-            };
+            let pitch = s.pitch[0].max(s.pitch[1]);
+            let cover = if s.seed > 0.0 { soft_card(u, v, hx, hy, r, d, s.seed.hypot(0.3 * pitch)) } else { edge(-d, pitch) };
             solid *= cover * cut;
             Film { c: (color * solid).extend(solid), light: s.glow }
         }
@@ -377,6 +373,42 @@ pub fn look(s: &Sheet, images: &[&Image], x: f32, y: f32, far: f32) -> Film {
 #[inline]
 fn edge(d: f32, pitch: f32) -> f32 {
     (d / pitch + 0.5).clamp(0.0, 1.0)
+}
+
+/// What share of a bell curve lies below `x` of its widths.
+#[inline]
+fn bell(x: f32) -> f32 {
+    let a = x.abs() * std::f32::consts::FRAC_1_SQRT_2;
+    let d = 1.0 + (0.278_393 + (0.230_389 + (0.000_972 + 0.078_108 * a) * a) * a) * a;
+    let far = 1.0 / (d * d * d * d);
+    if x > 0.0 { 1.0 - 0.5 * far } else { 0.5 * far }
+}
+
+/// A rectangle with corners rounded by `r`, blurred by a bell curve `soft` wide: what
+/// is left of it at a place. `d` is how far from its edge the place is.
+fn soft_card(u: f32, v: f32, hx: f32, hy: f32, r: f32, d: f32, soft: f32) -> f32 {
+    // an edge that is sharp next to the rounding is a line everywhere
+    let round = ramp((soft - 0.12 * r) / (0.13 * r + 1e-9));
+    let line = bell(-d / soft);
+    if round <= 0.0 {
+        return line;
+    }
+    // the middle is a plain rectangle, the round ends are a few narrower ones
+    let across = |w: f32| bell((u + w) / soft) - bell((u - w) / soft);
+    let along = |a: f32, b: f32| bell((v - a) / soft) - bell((v - b) / soft);
+    let mut sum = across(hx) * along(r - hy, hy - r);
+    if r > 0.0 {
+        const STEPS: i32 = 8;
+        let turn = std::f32::consts::FRAC_PI_2 / STEPS as f32;
+        let mut a = hy - r;
+        for k in 0..STEPS {
+            let b = hy - r + r * ((k + 1) as f32 * turn).sin();
+            let w = hx - r + r * ((k as f32 + 0.5) * turn).cos();
+            sum += across(w) * (along(a, b) + along(-b, -a));
+            a = b;
+        }
+    }
+    line + (sum - line) * round
 }
 
 /// Smoke does not end at a line where it meets a wall.
@@ -559,11 +591,16 @@ fn pool(s: &Sheet, images: &[&Image], at: Vec2, color: Vec3) -> Vec4 {
         let gone = (1.0 - ramp((1.3 - t) / 0.55)) * ((d - 0.98) * 10.0).clamp(0.0, 1.0);
         // sharp on the screen, but no sharper than it was worked out
         let wide = (pitch * SPLASH.0 as f32 / (4.0 * POOL_REACH)).clamp(0.3, 1.0);
-        there = ((sum.w - 0.42 - gone) / wide + 0.5).clamp(0.0, 1.0);
+        let any = |w: f32| ((w - 0.42 - gone) / wide + 0.5).clamp(0.0, 1.0);
+        // the last dots before the wall are partly behind it: what little they hold fills
+        // all that is on this side
+        let (out, close) = (any(sum.w), any(sum.w * (1.0 + 9.0 * ramp((d - 0.86) / 0.1))));
+        there = out + (close - out) * inside;
         if d > 0.9 {
             // what flies throws a shadow on the table
-            let above = w.any(own(at + Vec2::new(-0.05, 0.09)));
-            dark = ((above - 0.2) / 0.6).clamp(0.0, 1.0) * 0.36 * (1.0 - 2.0 * gone).max(0.0);
+            let near = 0.9 * 2.0 * POOL_REACH / SPLASH.0 as f32;
+            let above: f32 = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].map(|(x, y)| w.any(own(at + Vec2::new(-0.05 + x * near, 0.09 + y * near)))).iter().sum();
+            dark = ((above * 0.25 - 0.06) / 0.6).clamp(0.0, 1.0) * 0.36 * (1.0 - 2.0 * gone).max(0.0);
         }
         nz = (1.0 - lean.length_squared()).max(0.04).sqrt();
         fly = ((high - 0.62) / 0.7).max((d - 0.95) * 4.0).clamp(0.0, 1.0) * rough;
@@ -852,4 +889,34 @@ pub fn settle(lists: &mut [Vec<Sheet>]) -> Vec<Vec<bool>> {
         }
     }
     fixed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The blurred card against the plain sum over all of its dots.
+    #[test]
+    fn a_blurred_card_is_blurred_the_same_way_everywhere() {
+        for (hx, hy, r, soft) in [(8.0, 8.0, 0.0, 6.0), (8.0, 8.0, 8.0, 6.0), (20.0, 6.0, 4.0, 1.0), (20.0, 6.0, 6.0, 2.0), (12.0, 30.0, 5.0, 12.0)] {
+            let mut worst = 0.0f32;
+            for (i, j) in (0..12).flat_map(|i| (0..12).map(move |j| (i, j))) {
+                let (u, v) = (i as f32 / 11.0 * (hx + 2.5 * soft), j as f32 / 11.0 * (hy + 2.5 * soft));
+                let (mut sum, mut all) = (0.0, 0.0);
+                let step = soft / 6.0;
+                for (a, b) in (-24..=24).flat_map(|a| (-24..=24).map(move |b| (a, b))) {
+                    let (x, y) = (a as f32 * step, b as f32 * step);
+                    let k = (-(x * x + y * y) / (2.0 * soft * soft)).exp();
+                    let e = Vec2::new((u + x).abs() - hx + r, (v + y).abs() - hy + r);
+                    let d = e.max(Vec2::ZERO).length() + e.max_element().min(0.0) - r;
+                    all += k;
+                    sum += k * edge(-d, step);
+                }
+                let e = Vec2::new(u - hx + r, v - hy + r);
+                let d = e.max(Vec2::ZERO).length() + e.max_element().min(0.0) - r;
+                worst = worst.max((soft_card(u, v, hx, hy, r, d, soft) - sum / all).abs());
+            }
+            assert!(worst < 0.02, "{hx}x{hy} rounded by {r}, blurred by {soft}: off by {worst}");
+        }
+    }
 }
