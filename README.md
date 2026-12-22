@@ -70,6 +70,17 @@ lepka view кот.lepka
 
 Как всё устроено и почему: [docs/DESIGN.md](docs/DESIGN.md). Агентам: [AGENTS.md](AGENTS.md).
 
+Нужна точная деталь для 3D-принтера, а не персонаж? Для этого есть [Lepka CAD](https://github.com/kazah4359-lgtm/lepka-cad), его можно [попробовать в браузере](https://kazah4359-lgtm.github.io/lepka-cad/).
+
+## Лицензия
+
+Код открыт, но это не полностью свободная лицензия: [Business Source License 1.1](LICENSE).
+
+- **Бесплатно:** тебе одному или команде до трёх человек, в том числе для заработка. Смотреть, менять и пробовать код может кто угодно.
+- **Платно:** рабочее использование в команде от четырёх человек. Напиши в [Telegram](https://t.me/abuz_ai).
+- Всё, что ты слепил, твоё: сцены, картинки, ролики, сетки.
+- Через четыре года после выхода каждая версия переходит под GPL.
+
 ## In English
 
 lepka3d is a 3D engine you talk to. An agent writes a short text file, the engine shows it live, and you change it by words or by hand. The geometry core, the renderer and the scene language are written from scratch in Rust, with no Blender or CAD kernel inside.
@@ -83,3 +94,7 @@ lepka guide
 ```
 
 Messages follow the system language; `LEPKA_LANG=en` forces English. It is an early version: no transparency, image textures, model import or cloth yet. See [docs/DESIGN.md](docs/DESIGN.md) and [AGENTS.md](AGENTS.md).
+
+For exact parts to print, see [Lepka CAD](https://github.com/kazah4359-lgtm/lepka-cad), which also [runs in the browser](https://kazah4359-lgtm.github.io/lepka-cad/).
+
+**Licence:** [Business Source License 1.1](LICENSE), so the source is open to read but this is not an open-source licence. Free for one person or a team of up to three, commercial work included. Production use in a larger team needs a paid licence: write on [Telegram](https://t.me/abuz_ai). What you make with lepka3d is yours. Each version becomes GPL four years after its release.
