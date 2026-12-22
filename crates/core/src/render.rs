@@ -97,7 +97,7 @@ impl Stage {
         let mut fields: Vec<Field> = fields.collect();
         let shared = if whole {
             fields.split_first_mut().and_then(|(first, rest)| {
-                let one = !rest.is_empty() && first.sweep(rest);
+                let one = !rest.is_empty() && first.sweep(&rest.iter().collect::<Vec<_>>(), 0.35);
                 one.then(|| (Arc::new(Grid::new(first, grid)), first.bounds))
             })
         } else {
@@ -122,9 +122,63 @@ impl Stage {
         out
     }
 
-    /// The scene's own camera, or one that fits everything in.
+    /// Several frames in a row for the graphics card, each with all its moments. Making
+    /// a grid is most of the processor's work, and in ads many things stand still: while
+    /// little moves, one grid is made for as many of these frames as it can hold.
+    pub fn frames(all: Vec<Vec<World>>) -> Vec<Vec<Stage>> {
+        let fields: Vec<Vec<Field>> = all.par_iter().map(|f| f.par_iter().map(Field::new).collect()).collect();
+        let cells: Vec<u32> = all.iter().map(|f| cells_for(&f[0], true)).collect();
+        // halves, until each part holds together; a frame that does not goes the other way
+        let mut parts: Vec<std::ops::Range<usize>> = std::iter::once(0..all.len()).collect();
+        let mut done: Vec<(std::ops::Range<usize>, Option<Field>)> = Vec::new();
+        while let Some(r) = parts.pop() {
+            let mut first = fields[r.start][0].clone();
+            let rest: Vec<&Field> = fields[r.clone()].iter().flatten().skip(1).collect();
+            let most = if r.len() > 1 { 0.1 } else { 0.2 };
+            if cells[r.clone()].iter().all(|c| *c == cells[r.start]) && (rest.is_empty() || first.sweep(&rest, most)) {
+                done.push((r, Some(first)));
+            } else if r.len() == 1 {
+                done.push((r, None));
+            } else {
+                let mid = r.start + r.len() / 2;
+                parts.extend([mid..r.end, r.start..mid]);
+            }
+        }
+        done.sort_by_key(|(r, _)| r.start);
+        let grids: Vec<Option<(Arc<Grid>, Option<Bounds>)>> =
+            done.par_iter().map(|(r, f)| f.as_ref().map(|f| (Arc::new(Grid::new(f, cells[r.start])), f.bounds))).collect();
+        let shared = done.iter().zip(&grids).flat_map(|((r, _), g)| r.clone().map(move |_| g.clone()));
+        let list: Vec<_> = all.into_iter().zip(fields).zip(cells).zip(shared).collect();
+        list.into_par_iter()
+            .map(|(((worlds, fields), cells), grid)| {
+                let Some((grid, hull)) = grid else { return Self::moments(worlds, cells, true) };
+                // the look depends on the frame alone, not on what it shares a grid with
+                let own = fields[0].bounds;
+                let mut out: Vec<Stage> = worlds
+                    .into_iter()
+                    .zip(fields)
+                    .map(|(w, mut field)| {
+                        field.bounds = own;
+                        let mut s = Self::of(w.into(), Body { field, grid: grid.clone() });
+                        s.body.field.bounds = hull;
+                        s
+                    })
+                    .collect();
+                out.shrink_to_fit();
+                out
+            })
+            .collect()
+    }
+
+    /// The scene's own camera, or one that fits everything in. A scene made for a
+    /// screen is seen whole whatever shape the picture has: what is too wide shows
+    /// more on the sides.
     pub fn camera(&self, aspect: f32) -> Camera {
-        self.world.camera.unwrap_or_else(|| self.fit(Vec3::new(0.45, 0.3, 1.0), aspect))
+        let Some(mut cam) = self.world.camera else { return self.fit(Vec3::new(0.45, 0.3, 1.0), aspect) };
+        if let Some((w, h)) = self.world.finish.size {
+            cam.lens *= (w as f32 / h as f32 / aspect).min(1.0);
+        }
+        cam
     }
 
     /// Look at the whole model from a direction.

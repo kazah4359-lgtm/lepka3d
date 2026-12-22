@@ -1,5 +1,6 @@
 //! The graphics card without a window: frames go in as moments and come out as bytes.
 
+use super::clock::{Clock, STEPS};
 use super::{Gpu, limits, texture};
 use eframe::wgpu;
 use lepka_core::film::Moment;
@@ -7,6 +8,7 @@ use lepka_core::render::Stage;
 use lepka_core::tr;
 use lepka_core::world::Camera;
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 pub struct Card {
     device: wgpu::Device,
@@ -18,6 +20,8 @@ pub struct Card {
     /// Frames on their way back, the oldest first.
     coming: VecDeque<(wgpu::Buffer, wgpu::SubmissionIndex, (u32, u32))>,
     free: Vec<wgpu::Buffer>,
+    /// How long we stood waiting for the card.
+    pub waited: Duration,
 }
 
 /// This many frames may be on their way at once: the card never waits for us.
@@ -39,7 +43,8 @@ impl Card {
         let required_limits = limits(&adapter)?;
         let info = adapter.get_info();
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits, ..Default::default() })).map_err(|e| e.to_string())?;
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits, required_features: adapter.features() & Clock::NEEDS, ..Default::default() }))
+                .map_err(|e| e.to_string())?;
         Ok(Card {
             gpu: Gpu::new(&device, &queue),
             device,
@@ -48,6 +53,7 @@ impl Card {
             target: None,
             coming: VecDeque::new(),
             free: Vec::new(),
+            waited: Duration::ZERO,
         })
     }
 
@@ -83,10 +89,22 @@ impl Card {
         if self.coming.len() > AHEAD { self.take() } else { None }
     }
 
+    /// Draw a frame with the card's clock on and wait for it. Nothing when it has no clock.
+    pub fn timed(&mut self, moments: &[(Stage, Camera)], size: (u32, u32), rays: u32) -> Option<[f64; STEPS.len()]> {
+        while self.take().is_some() {}
+        self.gpu.clock = Clock::new(&self.device, &self.gpu.queue);
+        self.draw(moments, size, rays, 1);
+        while self.take().is_some() {}
+        let c = self.gpu.clock.take()?;
+        Some(c.read(&self.device, &self.gpu.queue))
+    }
+
     /// The oldest frame still on its way.
     pub fn take(&mut self) -> Option<Vec<[u8; 3]>> {
         let (b, at, (w, h)) = self.coming.pop_front()?;
+        let start = Instant::now();
         let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(at), timeout: None });
+        self.waited += start.elapsed();
         let row = (w * 4).next_multiple_of(256) as usize;
         let out = {
             let data = b.get_mapped_range(..).ok()?;
@@ -204,6 +222,24 @@ mod tests {
             hoop(60, 5) at (160, 120, 0) color #48f glow 0.6
         ";
         same("flat", src, &[0.0], (320, 240), 0.01);
+    }
+
+    /// Without anything clear in the scene turned things are drawn by their own corners.
+    #[test]
+    fn card_matches_core_turned() {
+        let src = "
+            screen(240, 200)
+            sky(#203050, #102030)
+            picture(\"round.png\", 97) at (60, 130, 0) turn (0, 30, 40) shadow [6, -8, 5, 0.6]
+            picture(\"stripes.png\", 70) at (180, 60, 0) turn (0, 0, 62) blur 4 shadow [4, -4, 3, 0.5]
+            card(150, 9) at (120, 100, 0) turn (0, 0, 35) color #fc6 opacity 0.5
+            card(60, 60) at (190, 150, 0) color #3c8 blur 14
+            card(50, 26) round 12 at (60, 40, 0) turn (0, 0, -20) color #e6f blur 7
+            card(70, 30) round 14 at (120, 170, 0) turn (0, 0, 8) color #fff blur 1.5
+            pool(30, 0.3, \"spots.png\", 2) at (120, 60, 5) turn (0, 0, 25) { picture(\"round.png\", 14) at (12, 8, 0) shadow [2, -2, 2, 0.6] }
+            ball(14) at (30, 100, 20) color #e84
+        ";
+        same("turned", src, &[0.0], (240, 200), 0.01);
     }
 
     /// Several moments in one frame.

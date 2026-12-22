@@ -68,9 +68,9 @@ crates/core/src        the engine, no window and no graphics card
   letters              our own stroke font, for `word()` and captions
   diag                 messages in Russian and English: tr!("ru", "en")
 crates/app/src         the program `lepka`: commands, clips
-  window/mod           the live window (egui)
+  window/mod           the live window (egui); `frame`: where an ad's screen goes in it
   gpu/                 the same frame on the graphics card: `mod` for the window and clips,
-                       `card` without a window; field, sheet, frame .wgsl are twins of the core files;
+                       `card` without a window, `clock` for `bench`; field, sheet, frame .wgsl are twins of the core files;
                        mark, again .wgsl: where later moments differ, and how they take light from the first
   movie, bench         clips and the measuring of speed
   window/jobs          Claude Code and exports running beside the window
@@ -84,7 +84,7 @@ examples               scenes; a test keeps them free of remarks (not `kit`, tho
 
 - **A shortened program gives exactly the same distance as the whole one**
   inside its box. Dropping "almost nothing" shows up as cracks and flicker.
-  Tests: `pruning_changes_nothing`, `shared_grid_holds`. Only boxes far from
+  Tests: `pruning_changes_nothing`, `shared_grid_holds`, `frames_share_a_grid`. Only boxes far from
   everything (`FAR_OFF`) are allowed to guess: they hold a distance and a slope.
 - **A shortcut must not show.** `film::frame` draws once what stays still, freezes
   what moves less than a third of a dot (`sheet::settle`) and takes the light on
@@ -103,23 +103,27 @@ examples               scenes; a test keeps them free of remarks (not `kit`, tho
 
 ## Known limits and bugs
 
-- Real cards: tried once, an RTX 4090 under Windows (Vulkan, a 32-thread processor),
-  before later moments were drawn in part. All tests passed there. `ad/soup` as a
-  clip of 10 s at 480x1520: 6.5 s. `lepka bench`: `pelmen` at
-  1920x1080 0.138 s a frame (processor 0.338), `ad/soup` at 480x1200 0.029 s
-  (processor 0.119). Since then the software card needs 4.5 times less for `pelmen`
-  and 1.6 times less for `ad/soup`; not measured on a real one yet.
-  macOS and weaker cards have not been tried, and the window has not been opened
-  there by hand.
+- Real cards: tried twice on an RTX 4090 under Windows (Vulkan, a 32-thread processor),
+  the last time at 7693eb1. All tests passed. `lepka bench`: `pelmen` at 1920x1080
+  0.044 s a frame (processor 0.33), the older `ad/soup` at 480x1200 0.026 s; as a clip
+  of 10 s at 480x1520 5.8 s. That ad had gained next to nothing from a shader that was
+  1.6 times lighter, and twelve cores were busy: most likely the card waited for the
+  processor's grids. Since then those take a sixth of the time here; not measured there yet.
+  `lepka bench ad.lepka` now says who waits for whom. macOS, Linux with a real card and
+  weaker cards have not been tried.
+- The window was used on that computer: about 65 frames a second at 1280x800, and "say what
+  to do" works with the real Claude Code. Not tried: scaling above 100 %, touchpads.
+- For flat ads with thousands of things the processor's time goes into reading the
+  words (`eval`): about 20 ms of one core for a moment with 4700 pictures. Names are
+  looked up by comparing text each time.
 - `ripple` bends everything over its circle, also what flies above it: keep it below
   0.5 while something does.
 - Clips on four cores without a card: `pelmen` at 960x540, 120 frames, 66 s with
   motion blur, 45 s with `--sharp`. A heavy ad frame at 480x1520 takes about 2 s.
 - Mesa's software driver (25.2) crashes in shader loops that no dot of a group
   enters. The first lines of `dot_` in `field.wgsl` are there for that.
-- The "say what to do" box was tested with a stand-in for `claude`, not with the
-  real program. The language itself was tested with a real agent that only had
-  the skill and the program (`examples/barista.lepka` is its work).
+- The language was tested with a real agent that only had the skill and the program
+  (`examples/barista.lepka` is its work).
 - `glow` lights neighbours only in `fine` pictures.
 - Clear things bend the view in one step, cast full shadows and show at most two
   more clear things behind them. No reflections of neighbours outside `fine`.
@@ -147,27 +151,30 @@ Take one, top ones first. Each is done when its check passes.
    farther than the point get soft, in `film.rs` and `frame.wgsl`. Check: a new test
    shows a soft edge on a near ball and a sharp one in focus; the card matches.
    Until then `blur` does it for pictures by hand.
-3. **Grab flat things in the window.** Click and drag pictures as solids are dragged
+3. **Read the words faster.** Names in `eval.rs` as numbers given out once by the parser,
+   no lists on the heap for a call. Check: `bench` on an ad with thousands of pictures
+   prepares a frame in half the time, all tests of the language pass.
+4. **Grab flat things in the window.** Click and drag pictures as solids are dragged
    now. Check: a test in `language.rs` for the text, a picture of the window.
-4. **Sound in clips.** `lepka movie --sound music.mp3`, and a variable `beat`
+5. **Sound in clips.** `lepka movie --sound music.mp3`, and a variable `beat`
    from `tempo(120)`. Check: ffprobe finds both streams of equal length; `beat`
    is in the guide and used in `pelmen`.
-5. **Turn and resize by mouse.** Handles around the selected part that write
+6. **Turn and resize by mouse.** Handles around the selected part that write
    `turn` and `size` through `edit.rs`. Check: tests in `language.rs` for the
    text, a picture of the window in the pull request.
-6. **Parts in other files.** `use "hands.lepka"` brings its `shape`s in; the
+7. **Parts in other files.** `use "hands.lepka"` brings its `shape`s in; the
    window watches both files. Check: errors point into the right file.
-7. **A box of ready parts** written in the language itself: hands with fingers,
+8. **A box of ready parts** written in the language itself: hands with fingers,
    shoes, eyes that blink, a mouth for talking, a two-legged walk. Check: a
    character of twenty lines built from them, with a clean report.
-8. **Do feet slide?** The report notices a part that touches the ground and
+9. **Do feet slide?** The report notices a part that touches the ground and
    moves along it. Check: silent for `walk`, speaks when `stride` in the ground's
    motion is changed.
-9. **Lighter meshes.** `lepka mesh --tris 20000` by merging edges where the
+10. **Lighter meshes.** `lepka mesh --tris 20000` by merging edges where the
    surface is flat. Check: the mesh stays closed, the volume changes by less
    than one percent.
-10. **A page for the phone.** `lepka page cat.lepka` writes one HTML file that
+11. **A page for the phone.** `lepka page cat.lepka` writes one HTML file that
     plays the scene in a browser (the core in WebAssembly, the shader in WebGPU).
     Check: it opens in a headless browser and its picture matches `draft`.
-11. **Open other people's models** as something to stand next to: read `.glb`
+12. **Open other people's models** as something to stand next to: read `.glb`
     and turn it into distances on a grid. Check: a cube read back equals `box`.

@@ -9,8 +9,10 @@
 //! look different: rays go there alone, and they take the light from the first.
 
 pub mod card;
+pub mod clock;
 
 use bytemuck::{Pod, Zeroable};
+use clock::{Clock, Step};
 use eframe::wgpu;
 use glam::{Vec2, Vec3};
 use lepka_core::field::Grid;
@@ -215,6 +217,8 @@ pub struct Gpu {
     canvas: Option<Canvas>,
     /// Something in the frame shines.
     glows: bool,
+    /// Set while the steps of a frame are timed.
+    pub clock: Option<Clock>,
 }
 
 impl Gpu {
@@ -342,6 +346,7 @@ impl Gpu {
             blank: canvas(device, 1, 1, FEW),
             canvas: None,
             glows: false,
+            clock: None,
             device: device.clone(),
             queue: queue.clone(),
         }
@@ -633,6 +638,8 @@ impl Gpu {
             let c = self.canvas.as_ref().unwrap();
             let (all, end) = (starts[which(k)], starts[which(k) + 1]);
             let mut e = self.device.create_command_encoder(&Default::default());
+            let look = |e: &mut wgpu::CommandEncoder, step| self.clock.iter().for_each(|c| c.look(e, step));
+            look(&mut e, Step::Wait);
             let quad = |e: &mut wgpu::CommandEncoder, to: &[&wgpu::TextureView], load, what: &wgpu::RenderPipeline, binds: &[&wgpu::BindGroup]| {
                 pass(e, to, load, |p| {
                     p.set_pipeline(what);
@@ -657,6 +664,7 @@ impl Gpu {
                     let base = [&a.paint, &a.light, &a.depth, &a.body];
                     if k == 0 {
                         quad(&mut e, &base, clear, &self.field, &[field]);
+                        look(&mut e, Step::Solids);
                         if solids {
                             let [odd, even] = self.mark_bind.as_ref().unwrap();
                             if spread > 0 {
@@ -685,8 +693,10 @@ impl Gpu {
                         }
                         copy(&mut e, &c.paint, &a.under[0]);
                         copy(&mut e, &c.light, &a.under[1]);
+                        look(&mut e, Step::Keep);
                     } else {
                         quad(&mut e, &now, clear, &self.again, &[field, self.again_bind.as_ref().unwrap()]);
+                        look(&mut e, Step::Solids);
                     }
                     for (r, kept) in runs.of(all, end) {
                         match kept {
@@ -704,15 +714,18 @@ impl Gpu {
                 }
                 _ => {
                     quad(&mut e, &now, clear, &self.field, &[field]);
+                    look(&mut e, Step::Solids);
                     flat(&mut e, &now[..2], wgpu::LoadOp::Load, &self.film, all..end);
                 }
             }
+            look(&mut e, Step::Flats);
             pass(&mut e, &[&c.sum[0], &c.sum[1]], if k == 0 { clear } else { wgpu::LoadOp::Load }, |p| {
                 p.set_pipeline(&self.bend);
                 p.set_blend_constant(wgpu::Color { r: part, g: part, b: part, a: part });
                 p.set_bind_group(0, &c.bend, &[]);
                 p.draw(0..3, 0..1);
             });
+            look(&mut e, Step::Sum);
             self.queue.submit([e.finish()]);
         }
     }
@@ -746,6 +759,7 @@ impl Gpu {
             p.draw(0..3, 0..1);
         });
         then(&mut e);
+        self.clock.iter().for_each(|c| c.look(&mut e, Step::Finish));
         self.queue.submit([e.finish()])
     }
 

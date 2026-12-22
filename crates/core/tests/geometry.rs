@@ -122,6 +122,22 @@ fn shared_grid_holds() {
     }
 }
 
+/// While little moves, several frames share one grid, and it holds for all of them.
+#[test]
+fn frames_share_a_grid() {
+    let src = "ball(0.5) at (0.02 * t, 0, 0) limb((0, 1, 0), (1, 1, 0), 0.2, 0.1) turn (0, 0, 2 * t) box(0.6, 0.6, 0.6) at (3, 40 * max(0, t - 0.5) ^ 2, 0)";
+    let scene = Scene::parse(src).unwrap();
+    let at = |t: f64| scene.at(t, &HashMap::new()).unwrap();
+    let frames = |from: f64| lepka_core::render::Stage::frames((0..4).map(|f| (0..3).map(|k| at(from + f as f64 * 0.04 + k as f64 * 0.005)).collect()).collect());
+    let shared = |f: &[Vec<lepka_core::render::Stage>]| std::sync::Arc::ptr_eq(&f[0][0].body.grid, &f[3][2].body.grid);
+    let (calm, wild) = (frames(0.0), frames(0.9));
+    assert!(shared(&calm), "nothing much moves, and still each frame has its own grid");
+    assert!(!shared(&wild), "the box flies off, no grid can hold all of that");
+    for s in calm.iter().chain(&wild).flatten() {
+        holds(&s.body, src);
+    }
+}
+
 /// Never promise more free space than there is: the distance changes no faster
 /// than the point moves.
 #[test]

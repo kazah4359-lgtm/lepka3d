@@ -1,0 +1,40 @@
+// Food that swims in a soup, seen from above: one picture a piece.
+// lepka movie pieces.lepka --clear --sharp -o ../ad/pieces/
+//   0 half an egg, 1 carrot slice, 2 dumpling, 3 potato, 4 half a cherry tomato, 5 mushroom
+screen(96, 96)
+length(6)
+fps(1)
+sky(#fff6ea, #c9b7a4, 1.2)
+sun((-0.55, 0.75, 0.9), #fff1d8, 1.7, soft=0.25)
+let kind = floor(t + 0.5)
+
+piece: group at (48, 48, 0) {
+  if kind == 0 {
+    egg(30, 39, 13) color mat(#f7f2e6, rough=0.35)
+    egg(15.5, 17, 6) at (0, -5, 10) color mat(#f5a01c, rough=0.4)
+  }
+  if kind == 1 {
+    tube(34, 13) round 3 turn (78, 14, 0) color mat(#e0620c, rough=0.3)
+    egg(15, 15, 2.5) at (0, 0, 12) turn (-10, 12, 0) color mat(#f59a35, rough=0.35)
+  }
+  if kind == 2 {
+    group turn (0, 0, 25) {
+      clay(7) {
+        egg(37, 26, 15) color mat(#f3e4c6, rough=0.4)
+        for i in 0..7 { ball(6.5) at (-27 + 9 * i, -20 + 0.022 * (-27 + 9 * i) ^ 2, 5) color mat(#ecd9b4, rough=0.45) }
+      }
+    }
+  }
+  if kind == 3 { box(48, 44, 30) round 7 bump (0.8, 0.07) turn (12, -14, 18) color mat(#f6d57c, rough=0.45) }
+  if kind == 4 {
+    egg(34, 34, 15) color mat(#d3281b, rough=0.18)
+    egg(29, 29, 6) at (0, 0, 11) color mat(#ef6a4a, rough=0.3)
+    for i in 0..5 { egg(5, 9, 4) at (17 * cos(72 * i + 20), 17 * sin(72 * i + 20), 15) turn (0, 0, 72 * i - 70) color mat(#f4d27a, rough=0.35) }
+  }
+  if kind == 5 {
+    clay(4) {
+      egg(34, 24, 13) at (0, 13, 0) color mat(#e9d5b8, rough=0.5)
+      box(20, 38, 20) round 8 at (0, -14, 0) color mat(#f4ead8, rough=0.5)
+    }
+  }
+}

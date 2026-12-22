@@ -4,7 +4,7 @@ use lepka_core::film::{self, Moment};
 use lepka_core::render::{Picture, Stage};
 use lepka_core::shelf::Image;
 use lepka_core::world::World;
-use lepka_core::Scene;
+use lepka_core::{Scene, sheet};
 use std::collections::HashMap;
 
 fn world(src: &str, t: f64) -> World {
@@ -183,4 +183,57 @@ fn clear_things_show_what_is_behind() {
     assert!((near(&middle) - 92.0).abs() > 2.0, "the line is not bent: {}", near(&middle));
     let green = (45..90).filter(|x| { let c = at(&glass, *x, 60); c[1] > c[0] + 30 && c[1] > c[2] + 30 }).count();
     assert!(green > 8, "the ball behind is not seen");
+}
+
+/// A turned sheet is drawn between its own sides, and nothing of it gets lost there:
+/// no blurred edge, no shadow.
+#[test]
+fn turned_sheets_are_whole() {
+    let src = "screen(200, 200) picture(\"ramp.png\", 90) at (70, 130, 0) turn (0, 0, 33) shadow [8, -9, 7, 0.8]
+        card(110, 14) round 5 at (120, 70, 0) turn (0, 40, -52) color #fc3 blur 6
+        picture(\"ramp.png\", 60) at (150, 150, 30) turn (20, 0, 70) blur 3 card(60, 9) at (40, 40, 0) turn (0, 0, 12) shadow [3, -3, 4, 1]
+        pool(26, 0.5) at (150, 45, 0) turn (0, 0, 30)";
+    let w = world(src, 0.0);
+    let list = sheet::sheets(&w, &w.camera.unwrap(), 200, 200);
+    let images: Vec<&Image> = w.pictures.iter().map(|p| &**p).collect();
+    // on white, so that shadows count as well, and on black
+    for (s, ground) in list.iter().flat_map(|s| [(*s, 1.0), (*s, 0.0)]) {
+        let mut one = vec![film::Dot { paint: glam::Vec3::splat(ground), ..film::Dot::EMPTY }; 200 * 200];
+        let mut two = one.clone();
+        sheet::paint(&[s], &images, &mut one, 200, 0);
+        sheet::paint(&[sheet::Sheet { room: -1.0, ..s }], &images, &mut two, 200, 0);
+        let off = one.iter().zip(&two).map(|(a, b)| (a.paint - b.paint).abs().max_element()).fold(0.0, f32::max);
+        assert!(off < 1.0 / 255.0, "kind {}: off by {off}", s.kind);
+    }
+}
+
+/// With the light taken out of a see-through scene and added again over another
+/// background, the scene looks as if it had been drawn there.
+#[test]
+fn light_can_be_added_later() {
+    let on = |sky: &str| format!("screen(120, 80) sky({sky}, {sky}) light(30) at (60, 40, 0) color #48f hoop(26, 3) at (60, 40, 0) color #6cf card(30, 20) at (80, 40, 0) color #d33");
+    let pass = |bare: f32, lit: bool| {
+        let mut w = world(&on("#000000"), 0.0);
+        w.finish.bare = Some(bare);
+        if !lit {
+            w.unlight();
+        }
+        draw(vec![w], (120, 80), 4)
+    };
+    let (black, white, full) = (pass(0.0, false), pass(1.0, false), pass(0.0, true));
+    let cut = black.cut_out(&white);
+    for (sky, v) in [("#ffffff", 255), ("#305070", 0)] {
+        let base = if v == 255 { [255; 3] } else { [0x30, 0x50, 0x70] };
+        let want = draw(vec![world(&on(sky), 0.0)], (120, 80), 4);
+        let mut worst = 0;
+        for i in 0..want.rgb.len() {
+            let [r, g, b, a] = cut[i].map(i32::from);
+            for (k, c) in [r, g, b].into_iter().enumerate() {
+                let light = full.rgb[i][k] as i32 - black.rgb[i][k] as i32;
+                let got = ((c * a + base[k] * (255 - a)) as f32 / 255.0).round() as i32 + light.max(0);
+                worst = worst.max((got.min(255) - want.rgb[i][k] as i32).abs());
+            }
+        }
+        assert!(worst <= 3, "over {sky}: off by {worst}");
+    }
 }

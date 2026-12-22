@@ -6,7 +6,7 @@ use crate::diag::{Diag, Res, Span, line_col};
 use crate::field::{Body, Bounds, Field, Prim};
 use crate::render::{GROUND, NOTHING, Picture, SIDES, Stage, cells_for};
 use crate::{Scene, tr};
-use crate::world::{Camera, What, World};
+use crate::world::{Camera, FlatKind, What, World};
 use glam::{Affine3A, Vec3};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -94,7 +94,8 @@ fn room(w: &World, places: &[Affine3A], i: u32) -> Option<Bounds> {
         match &w.items[i as usize].what {
             What::Group(kids) => next.extend(kids),
             What::Flat(f) => {
-                let half = f.half.extend(0.0);
+                // a pool is as large as its vessel, what flies out of it does not count
+                let half = f.half.extend(0.0) / if f.kind == FlatKind::Pool { crate::sheet::POOL_REACH } else { 1.0 };
                 let b = Bounds { min: -half, max: half }.moved(&places[i as usize]);
                 all = Some(all.map_or(b, |a| a.join(b)));
             }

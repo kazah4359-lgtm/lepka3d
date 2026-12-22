@@ -45,7 +45,7 @@ Give every part a person may want to talk about a name, in any alphabet.
 | `rope([p, p, ...], r1, r2)` | smooth curve through points, thickness from r1 to r2: tails, hair, smiles, eyebrows |
 | `slab([(x,y), ...], h)` | flat outline, `h` thick along Z. Outlines: `star(5, 1, 0.5)`, `ngon(6, 1)`, `curve([(x,y), ...])` for a smooth one |
 | `lathe([(r,y), ...])` | outline turned around Y: bottles, lamps, columns |
-| `word("text", h, thick)` | letters `h` tall, standing on y = 0, centred; Latin and Russian, `₽ € $ № % « » − × °`. `thick` is the radius of the strokes: `h * 0.12` is plump, `h * 0.06` is thin and best for small signs |
+| `word("text", h, thick)` | letters `h` tall, standing on y = 0, centred; Latin and Russian, `₽ ₸ € $ № % « » − × ° … ; • · ² ³ @`. `thick` is the radius of the strokes: `h * 0.12` is plump, `h * 0.06` is thin and best for small signs |
 | `group { ... }` | shapes together, joined sharply |
 | `clay(k) { ... }` | shapes together, melted into each other; `k` is how wide the seams are (0.05 crisp, 0.2 soft) |
 
@@ -105,8 +105,8 @@ work as usual; `color` without a picture is the colour of the thing itself.
 | `card(w, h)` | a plain rectangle; `round 8` rounds its corners |
 | `puff(r, seed)` | a ball of smoke, dust or flour. Another seed is another shape |
 | `steam(w, h, turns, seed)` | steam over a wide pot, worked out as a real flow of hot air. The pot is `0.6 * w` wide, its middle at a quarter of the height: `steam(400, 500, loop * 3) at pot + (0, 130, 0)`. The same again after every whole turn; a turn looks right in 3 to 4 seconds. Two of them with other sizes and seeds look richer |
-| `pool(r, t, "soup.png", seed)` | soup, tea, paint in a round vessel seen from above, `t` seconds after something fell into it: the surface swings, laps over the rim, throws fingers and drops and is calm again after 1.75 s. Before 0 it is calm. `r` is the inner radius; the picture is a square whose sides touch that circle, and the liquid bends it. `color` is the broth itself, what thin liquid looks like: `pool(95, after(3.4), "soup.png") at bowl color #ee941c`. Without a picture all of it has that colour. Another seed turns the splash |
-| `light(r)` | a soft spot of light that is added to what is behind it |
+| `pool(r, t, "soup.png", seed)` | soup, tea, paint in a round vessel seen from above, `t` seconds after something fell into it: the surface swings, laps over the rim, throws fingers and drops and is calm again after 1.75 s. Before 0 it is calm. `r` is the inner radius; the picture is a square whose sides touch that circle, and the liquid bends it. `color` is the broth itself, what thin liquid looks like: `pool(95, after(3.4), "soup.png") at bowl color #ee941c`. Without a picture all of it has that colour. Another seed turns the splash. What is solid in it goes into a block, `pool(...) { picture("egg.png", 40) at (30, 20, 0) }`, measured from the middle: the waves carry, tilt and cover these pieces, but do not bend them as they bend the picture |
+| `light(r)` | a soft spot of light that is added to what is behind it. Over white it is not seen, as real light |
 | `spark(r)` | a star that glints |
 | `hoop(r, thick)` | a ring of light: the front of a blast |
 
@@ -116,7 +116,7 @@ work as usual; `color` without a picture is the colour of the thing itself.
 |---|---|
 | `opacity x` | 0 not there .. 1 solid. On a group: for all flat things in it |
 | `bright x` | the picture lighter or darker, 1 as it is |
-| `blur x` | a picture or a card out of focus, by so many units. For things near the camera or far behind |
+| `blur x` | a picture or a card out of focus, by so many units: a real blur, so a small card far out of focus is a round spot. For things near the camera or far behind |
 | `shadow [right, up, blur, darkness]` | a shadow on what is behind: `shadow [6, -10, 8, 0.5]`. On a group its pictures cast one together |
 | `shine x` or `shine (place, width, strength)` | a band of light over a picture; `place` runs from 0 (left edge) to 1 (right edge) |
 | `layer z` | nearer (or with minus farther) by so much, but just as large on the screen. For things at the top level |
@@ -230,13 +230,27 @@ lepka shot cat.lepka --fine 64 --size 1920x1080    a finished picture
 lepka movie cat.lepka -o cat.mp4                   quick light; add --fine 24 for the final one
 lepka movie cat.lepka -o cat.mp4 --part 2-3.5      only these seconds, to check them
 lepka movie cat.lepka --clear -o cat.mov           nothing behind the scene, to lay over other video
+lepka movie cat.lepka --light l.mp4 -o cat.mov     the same with the light in a clip of its own, to be added
 lepka movie cat.lepka --clear -o cat/              the same as a folder of .png pictures, for `picture("cat/", frame=...)`
 lepka bench                                        how fast this computer makes clips
 lepka mesh cat.lepka -o cat.glb
 ```
 
 `movie` uses the graphics card when there is a real one and says which; `--cpu` and
-`--card` choose by hand, `--sharp` leaves out the blur of moving things.
+`--card` choose by hand, `--sharp` leaves out the blur of moving things. `bench ad.lepka`
+also says where the time of a frame goes: processor, card or writing the video.
+
+What `--clear` can and cannot do:
+
+- Everything that covers (pictures, solids, smoke, soft edges, shadows) comes out exactly.
+- `light`, `spark`, `hoop` and the halo of `glow` add to what is behind them, and a picture
+  with transparency has no word for that: they are kept as paint, right over dark video
+  and too solid over bright. `--light file` takes them out of the clip and writes them on
+  black beside it; lay that over with the mode "add" (or "screen").
+- Glass and `shock`, `ripple` bend only what is in the scene. The video that is laid
+  underneath later is seen through the glass, but straight. If it must bend too, put it
+  into the scene: `picture("video/", 480, frame=t * 25)`.
+- Videos have even sizes only; a folder of pictures keeps the size as it is.
 
 `--fine` costs time: rays x dots. On four cores 480x270 with 24 rays takes a few
 seconds, 1920x1080 with 64 rays several minutes. Try it small first. A name that

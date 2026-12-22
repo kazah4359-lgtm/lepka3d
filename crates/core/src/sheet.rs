@@ -11,7 +11,7 @@ use crate::render::Lens;
 use crate::shelf::{Image, Level, MARGIN, unpack};
 use crate::world::{Camera, FlatDef, FlatKind, NO_PICTURE, Shadow, What, World};
 use bytemuck::{Pod, Zeroable};
-use glam::{Affine3A, DMat3, DVec3, Mat3, Vec2, Vec3, Vec4};
+use glam::{Affine3A, DMat3, DVec3, Mat3, Quat, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 use std::collections::HashMap;
 
@@ -42,12 +42,15 @@ pub struct Sheet {
     pub item: u32,
     /// Another picture, for a pool. Or `NO_PICTURE`.
     pub over: u32,
-    pub pad: u32,
+    /// How far beyond its half sizes it still shows, in its own units. Below 0: any dot
+    /// of its frame may show it, since it is seen from aside through something clear.
+    pub room: f32,
 }
 
 /// The sheets of a scene as this camera sees them, the farthest first.
 pub fn sheets(world: &World, cam: &Camera, w: u32, h: u32) -> Vec<Sheet> {
-    let mut b = Build { world, view: View::new(cam, w, h), out: Vec::new() };
+    let bent = world.items.iter().any(|i| i.mat.clear > 0.0 && matches!(i.what, What::Prim(_)));
+    let mut b = Build { world, view: View::new(cam, w, h), bent, out: Vec::new() };
     for &r in &world.roots {
         b.item(r, Affine3A::IDENTITY, 1.0, false);
     }
@@ -93,6 +96,8 @@ pub fn on_screen(cam: &Camera, w: u32, h: u32, p: Vec3) -> Option<(Vec2, f32)> {
 struct Build<'w> {
     world: &'w World,
     view: View,
+    /// There is something clear in the scene: flat things are seen through it from aside.
+    bent: bool,
     out: Vec<(f32, Sheet)>,
 }
 
@@ -196,7 +201,10 @@ impl Build<'_> {
             dim = (f.seed * per / BLUR).max(1.0).log2().min(img.levels.len() as f32 - 1.0);
             half += Vec2::splat(2.5 * dim.ceil().exp2() / per);
         } else if f.kind == FlatKind::Card && f.seed > 0.0 {
-            half += Vec2::splat(f.seed * 2.5);
+            half += Vec2::splat(f.seed * 3.2);
+        } else if f.kind == FlatKind::Pool {
+            // the shadow of what flies falls beside it
+            half += Vec2::splat(f.half.x / POOL_REACH * 0.13);
         }
         // corners on the screen
         let (mut lo, mut hi) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
@@ -258,7 +266,7 @@ impl Build<'_> {
                 tex: f.tex,
                 item: i,
                 over: f.over,
-                pad: 0,
+                room: if self.bent { -1.0 } else { half.x - f.half.x },
             },
         ));
     }
@@ -315,12 +323,8 @@ pub fn look(s: &Sheet, images: &[&Image], x: f32, y: f32, far: f32) -> Film {
             let r = s.p.min(hx.min(hy));
             let e = Vec2::new(u.abs() - hx + r, v.abs() - hy + r);
             let d = e.max(Vec2::ZERO).length() + e.max_element().min(0.0) - r;
-            let cover = if s.seed > 0.0 {
-                let k = (0.5 - d / (4.0 * s.seed)).clamp(0.0, 1.0);
-                k * k * (3.0 - 2.0 * k)
-            } else {
-                edge(-d, s.pitch[0].max(s.pitch[1]))
-            };
+            let pitch = s.pitch[0].max(s.pitch[1]);
+            let cover = if s.seed > 0.0 { soft_card(u, v, hx, hy, r, d, s.seed.hypot(0.3 * pitch)) } else { edge(-d, pitch) };
             solid *= cover * cut;
             Film { c: (color * solid).extend(solid), light: s.glow }
         }
@@ -377,6 +381,42 @@ pub fn look(s: &Sheet, images: &[&Image], x: f32, y: f32, far: f32) -> Film {
 #[inline]
 fn edge(d: f32, pitch: f32) -> f32 {
     (d / pitch + 0.5).clamp(0.0, 1.0)
+}
+
+/// What share of a bell curve lies below `x` of its widths.
+#[inline]
+fn bell(x: f32) -> f32 {
+    let a = x.abs() * std::f32::consts::FRAC_1_SQRT_2;
+    let d = 1.0 + (0.278_393 + (0.230_389 + (0.000_972 + 0.078_108 * a) * a) * a) * a;
+    let far = 1.0 / (d * d * d * d);
+    if x > 0.0 { 1.0 - 0.5 * far } else { 0.5 * far }
+}
+
+/// A rectangle with corners rounded by `r`, blurred by a bell curve `soft` wide: what
+/// is left of it at a place. `d` is how far from its edge the place is.
+fn soft_card(u: f32, v: f32, hx: f32, hy: f32, r: f32, d: f32, soft: f32) -> f32 {
+    // an edge that is sharp next to the rounding is a line everywhere
+    let round = ramp((soft - 0.12 * r) / (0.13 * r + 1e-9));
+    let line = bell(-d / soft);
+    if round <= 0.0 {
+        return line;
+    }
+    // the middle is a plain rectangle, the round ends are a few narrower ones
+    let across = |w: f32| bell((u + w) / soft) - bell((u - w) / soft);
+    let along = |a: f32, b: f32| bell((v - a) / soft) - bell((v - b) / soft);
+    let mut sum = across(hx) * along(r - hy, hy - r);
+    if r > 0.0 {
+        const STEPS: i32 = 8;
+        let turn = std::f32::consts::FRAC_PI_2 / STEPS as f32;
+        let mut a = hy - r;
+        for k in 0..STEPS {
+            let b = hy - r + r * ((k + 1) as f32 * turn).sin();
+            let w = hx - r + r * ((k as f32 + 0.5) * turn).cos();
+            sum += across(w) * (along(a, b) + along(-b, -a));
+            a = b;
+        }
+    }
+    line + (sum - line) * round
 }
 
 /// Smoke does not end at a line where it meets a wall.
@@ -559,11 +599,17 @@ fn pool(s: &Sheet, images: &[&Image], at: Vec2, color: Vec3) -> Vec4 {
         let gone = (1.0 - ramp((1.3 - t) / 0.55)) * ((d - 0.98) * 10.0).clamp(0.0, 1.0);
         // sharp on the screen, but no sharper than it was worked out
         let wide = (pitch * SPLASH.0 as f32 / (4.0 * POOL_REACH)).clamp(0.3, 1.0);
-        there = ((sum.w - 0.42 - gone) / wide + 0.5).clamp(0.0, 1.0);
+        // a small pool is drawn softly, but where there is nothing, nothing is drawn
+        let any = |w: f32| ((w - 0.42 - gone) / wide + 0.5).clamp(0.0, 1.0) * (w * 8.0).min(1.0);
+        // the last dots before the wall are partly behind it: what little they hold fills
+        // all that is on this side
+        let (out, close) = (any(sum.w), any(sum.w * (1.0 + 9.0 * ramp((d - 0.86) / 0.1))));
+        there = out + (close - out) * inside;
         if d > 0.9 {
             // what flies throws a shadow on the table
-            let above = w.any(own(at + Vec2::new(-0.05, 0.09)));
-            dark = ((above - 0.2) / 0.6).clamp(0.0, 1.0) * 0.36 * (1.0 - 2.0 * gone).max(0.0);
+            let near = 0.9 * 2.0 * POOL_REACH / SPLASH.0 as f32;
+            let above: f32 = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].map(|(x, y)| w.any(own(at + Vec2::new(-0.05 + x * near, 0.09 + y * near)))).iter().sum();
+            dark = ((above * 0.25 - 0.06) / 0.6).clamp(0.0, 1.0) * 0.36 * (1.0 - 2.0 * gone).max(0.0);
         }
         nz = (1.0 - lean.length_squared()).max(0.04).sqrt();
         fly = ((high - 0.62) / 0.7).max((d - 0.95) * 4.0).clamp(0.0, 1.0) * rough;
@@ -605,6 +651,53 @@ fn pool(s: &Sheet, images: &[&Image], at: Vec2, color: Vec3) -> Vec4 {
     // thin broth is see-through where one looks straight into it
     let solid = all * (1.0 - 0.4 * fly * (1.0 - inside) * ((nz - 0.55) / 0.4).clamp(0.0, 1.0));
     c.clamp(Vec3::ZERO, Vec3::ONE).extend(1.0) * solid + Vec4::new(0.0, 0.0, 0.0, (1.0 - solid) * dark)
+}
+
+/// What the liquid of a pool does to something that swims in it.
+pub struct Swim {
+    /// How far it is carried, in radii of the vessel.
+    pub by: Vec2,
+    pub turn: Quat,
+    pub size: f32,
+    /// 1 on top .. less when a wave goes over it.
+    pub seen: f32,
+}
+
+/// `at` is where it lies in calm liquid, in radii of the vessel. It moves just as the
+/// picture of a pool moves there, but as one piece.
+pub fn swim(splash: &Image, t: f32, seed: f32, at: Vec2) -> Swim {
+    let still = Swim { by: Vec2::ZERO, turn: Quat::IDENTITY, size: 1.0, seen: 1.0 };
+    if t < 0.0 {
+        return still;
+    }
+    let rough = ramp(t / 0.05) * ramp((POOL_LONG - t) / 0.6);
+    let turn = Vec2::from_angle(seed * 2.4);
+    let w = Splash::new(splash, t);
+    // a piece is large: it feels the liquid all around it
+    let (mut lean, mut high, mut sum) = (Vec2::ZERO, 0.0, 0.0);
+    for k in 0..13 {
+        let p = at + Vec2::from_angle(k as f32 * 2.4) * (0.035 * (k as f32).sqrt());
+        let c = w.look(Vec2::new(p.x * turn.x + p.y * turn.y, p.y * turn.x - p.x * turn.y));
+        lean += Vec2::new(c.x * turn.x - c.y * turn.y, c.y * turn.x + c.x * turn.y);
+        high += c.z;
+        sum += c.w;
+    }
+    if sum < 1e-2 {
+        return still;
+    }
+    let (lean, high) = (lean / sum * rough, high / sum);
+    // not through the wall
+    let to = at + lean * (0.45 * high).min(0.5);
+    let to = to.clamp_length_max(at.length().max(0.86));
+    let slope = lean.length().min(0.9);
+    let axis = Vec3::new(-lean.y, lean.x, 0.0).normalize_or(Vec3::X);
+    let spin = 0.6 * (lean.x * at.y - lean.y * at.x);
+    Swim {
+        by: to - at,
+        turn: Quat::from_axis_angle(axis, 0.75 * slope.asin()) * Quat::from_rotation_z(spin),
+        size: 1.0 + 0.3 * ((high - 0.45) * rough).clamp(-0.3, 0.8),
+        seen: 1.0 - 0.85 * ramp((high - 0.75) / 0.45) * rough,
+    }
 }
 
 /// Two moments of the splash and how far it is from one to the other.
@@ -744,9 +837,28 @@ fn through(s: &Sheet, images: &[&Image], d: &Dot, x: f32, y: f32, f: &mut Film) 
 pub fn paint_one(s: &Sheet, images: &[&Image], dots: &mut [Dot], (x0, y0, x1, y1): (u32, u32, u32, u32)) {
     let wide = (x1 - x0) as usize;
     let [left, top, right, bottom] = frame_of(s);
+    // a turned sheet fills only a part of the frame around it: its four sides are lines
+    let more = s.pitch[0].max(s.pitch[1]) + s.room;
+    let side = |k: usize, sign: f32| {
+        let h = s.half[k] + more;
+        [0, 1, 2].map(|i| h * s.to[2][i] + sign * s.to[k][i])
+    };
+    let sides = [side(0, 1.0), side(0, -1.0), side(1, 1.0), side(1, -1.0)];
     for y in top.max(y0)..bottom.min(y1) {
         let row = (y - y0) as usize * wide;
-        for x in left.max(x0)..right.min(x1) {
+        let (mut from, mut to) = (left as f32, right as f32);
+        if s.room >= 0.0 {
+            for [a, b, c] in sides {
+                // a * x + b * y + c >= 0
+                let at = -(b * (y as f32 + 0.5) + c) / a;
+                if a > 0.0 {
+                    from = from.max(at - 1.0);
+                } else if a < 0.0 {
+                    to = to.min(at + 1.0);
+                }
+            }
+        }
+        for x in (from as u32).max(x0)..(to.max(0.0).ceil() as u32).min(x1) {
             let d = &mut dots[row + (x - x0) as usize];
             let mut f = look(s, images, x as f32 + 0.5, y as f32 + 0.5, d.depth);
             if d.clear > 0.0 {
@@ -852,4 +964,34 @@ pub fn settle(lists: &mut [Vec<Sheet>]) -> Vec<Vec<bool>> {
         }
     }
     fixed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The blurred card against the plain sum over all of its dots.
+    #[test]
+    fn a_blurred_card_is_blurred_the_same_way_everywhere() {
+        for (hx, hy, r, soft) in [(8.0, 8.0, 0.0, 6.0), (8.0, 8.0, 8.0, 6.0), (20.0, 6.0, 4.0, 1.0), (20.0, 6.0, 6.0, 2.0), (12.0, 30.0, 5.0, 12.0)] {
+            let mut worst = 0.0f32;
+            for (i, j) in (0..12).flat_map(|i| (0..12).map(move |j| (i, j))) {
+                let (u, v) = (i as f32 / 11.0 * (hx + 2.5 * soft), j as f32 / 11.0 * (hy + 2.5 * soft));
+                let (mut sum, mut all) = (0.0, 0.0);
+                let step = soft / 6.0;
+                for (a, b) in (-24..=24).flat_map(|a| (-24..=24).map(move |b| (a, b))) {
+                    let (x, y) = (a as f32 * step, b as f32 * step);
+                    let k = (-(x * x + y * y) / (2.0 * soft * soft)).exp();
+                    let e = Vec2::new((u + x).abs() - hx + r, (v + y).abs() - hy + r);
+                    let d = e.max(Vec2::ZERO).length() + e.max_element().min(0.0) - r;
+                    all += k;
+                    sum += k * edge(-d, step);
+                }
+                let e = Vec2::new(u - hx + r, v - hy + r);
+                let d = e.max(Vec2::ZERO).length() + e.max_element().min(0.0) - r;
+                worst = worst.max((soft_card(u, v, hx, hy, r, d, soft) - sum / all).abs());
+            }
+            assert!(worst < 0.02, "{hx}x{hy} rounded by {r}, blurred by {soft}: off by {worst}");
+        }
+    }
 }
