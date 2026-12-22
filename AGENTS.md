@@ -60,7 +60,7 @@ crates/core/src        the engine, no window and no graphics card
   render               solids: `solids` (same formulas as the shader), `fine_dots` (path tracing)
   sheet                flat things: pictures, smoke, light; each is a `Sheet` with a rule for its dots
   shelf                the .png files of a scene, in many sizes, with blurred outlines for shadows;
-                       also our own `assets/steam.png`, made by `examples/bake_steam.rs`
+                       also our own `assets/steam.png` and `splash.png`, made by `examples/bake_*.rs`
   film                 a finished frame: moments (motion blur), solids, sheets, warp, halo, grain
   mesh                 dual contouring; .glb .obj .stl
   look                 the report in words and the sheet of pictures
@@ -125,6 +125,8 @@ examples               scenes; a test keeps them free of remarks (not `kit`, tho
   more clear things behind them. No reflections of neighbours outside `fine`.
 - The window cannot pick or drag flat things yet.
 - Fast spinning solids keep the light of the first moment while they blur.
+- `pool` is one splash seen from straight above; a seed only turns it. From the side
+  or for a jug that pours there is nothing yet: another scene for `bake_splash.rs`.
 - `twist` and `bend` slow the drawing of what is inside them.
 - Meshes have no texture coordinates and are heavier than they need to be. In
   rare places two sheets can share an edge (`Health::shared`).

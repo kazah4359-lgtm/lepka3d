@@ -9,7 +9,7 @@ use crate::film::{Dot, encode};
 use crate::field::noise1;
 use crate::render::Lens;
 use crate::shelf::{Image, Level, MARGIN, unpack};
-use crate::world::{Camera, FlatDef, FlatKind, Shadow, What, World};
+use crate::world::{Camera, FlatDef, FlatKind, NO_PICTURE, Shadow, What, World};
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, DMat3, DVec3, Mat3, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
@@ -40,7 +40,9 @@ pub struct Sheet {
     /// Which of `World::pictures`.
     pub tex: u32,
     pub item: u32,
-    pub pad: [u32; 2],
+    /// Another picture, for a pool. Or `NO_PICTURE`.
+    pub over: u32,
+    pub pad: u32,
 }
 
 /// The sheets of a scene as this camera sees them, the farthest first.
@@ -120,6 +122,7 @@ impl Build<'_> {
                 let color = match (f.kind, f.tint) {
                     (FlatKind::Picture, None) => Vec3::ONE,
                     (FlatKind::Picture, Some(c)) => encode(c),
+                    (FlatKind::Pool, None) if f.over != NO_PICTURE => mean(&self.world.pictures[f.over as usize]),
                     _ => encode(it.mat.color),
                 };
                 self.flat(i, f, &place, color, opacity, it.mat.glow, it.air.shine);
@@ -233,6 +236,11 @@ impl Build<'_> {
                 level = level.max(dim);
             }
         }
+        if f.kind == FlatKind::Pool && f.over != NO_PICTURE {
+            let img = &self.world.pictures[f.over as usize];
+            let per = pitch[0].max(pitch[1]) * img.w as f32 * POOL_REACH / (2.0 * f.half.x);
+            level = (per * 0.8).max(1.0).log2().min(img.levels.len() as f32 - 1.0);
+        }
         self.out.push((
             o.z,
             Sheet {
@@ -249,7 +257,8 @@ impl Build<'_> {
                 kind: f.kind as u32,
                 tex: f.tex,
                 item: i,
-                pad: [0; 2],
+                over: f.over,
+                pad: 0,
             },
         ));
     }
@@ -351,6 +360,10 @@ pub fn look(s: &Sheet, images: &[&Image], x: f32, y: f32, far: f32) -> Film {
             let k = if d > 0.0 { (-d * d * 2.0).exp() } else { (-d * d * 2.0).exp() * 0.65 + (d * 0.45).exp() * 0.35 };
             solid *= k * cut;
             Film { c: (color * solid).extend(0.0), light: s.glow }
+        }
+        8 => {
+            let c = pool(s, images, Vec2::new(u, v), color);
+            Film { c: c * (solid * cut), light: s.glow }
         }
         _ => {
             let img = images[s.tex as usize];
@@ -503,7 +516,140 @@ fn steam(img: &Image, x: f32, y: f32, phase: f32, seed: f32) -> f32 {
             out += (get(a) * (1.0 - k) + get(b) * k) * (wx * wy);
         }
     }
-    out
+    // wisps rather than fog: thin steam is hardly seen, thick one is
+    out * (out * 1.9).min(1.25)
+}
+
+/// How the splash lies in its picture, see `examples/bake_splash.rs`: dots along a
+/// side of one moment, moments in a row, moments.
+const SPLASH: (i32, i32, i32) = (232, 8, 64);
+/// Early moments lie closer together, by this power.
+const SPLASH_EARLY: f32 = 1.3;
+/// How far from its middle a pool can throw, in its own radii, and for how long.
+pub const POOL_REACH: f32 = 2.0;
+pub const POOL_LONG: f32 = 1.75;
+
+/// The liquid at a place, counted in vessels from the middle, at a moment: which way
+/// it leans, how high it is and whether there is any.
+fn splash(img: &Image, q: Vec2, t: f32) -> (Vec2, f32, f32) {
+    let (side, cols, frames) = SPLASH;
+    let f = (t / POOL_LONG).max(0.0).powf(1.0 / SPLASH_EARLY) * (frames - 1) as f32;
+    let a = (f as i32).min(frames - 1);
+    let k = f - a as f32;
+    let b = (a + 1).min(frames - 1);
+    let p = Vec2::new(q.x / POOL_REACH + 1.0, 1.0 - q.y / POOL_REACH) * (0.5 * side as f32) - 0.5;
+    let i = p.floor();
+    let (wx, wy) = (smooth_weights(p.x - i.x), smooth_weights(p.y - i.y));
+    let mut sum = Vec4::ZERO;
+    for (j, wy) in wy.iter().enumerate() {
+        for (n, wx) in wx.iter().enumerate() {
+            let (qx, qy) = (i.x as i32 + n as i32 - 1, i.y as i32 + j as i32 - 1);
+            if qx < 0 || qy < 0 || qx >= side || qy >= side {
+                continue;
+            }
+            let get = |f: i32| {
+                let at = (f / cols * side + qy) as u32 * img.w + (f % cols * side + qx) as u32;
+                let c = Vec4::from(unpack(img.dots[at as usize]));
+                // where there is no liquid it does not lean either
+                Vec4::new(c.x * 2.0 - 1.0, c.y * 2.0 - 1.0, c.z * 2.0, 1.0) * c.w
+            };
+            sum += get(a).lerp(get(b), k) * (wx * wy);
+        }
+    }
+    if sum.w <= 1e-3 {
+        return (Vec2::ZERO, 0.0, 0.0);
+    }
+    (Vec2::new(sum.x, sum.y) / sum.w, sum.z / sum.w, sum.w)
+}
+
+/// Liquid in a round vessel, seen from above. `at` is the own place on the sheet.
+/// What the liquid carries on it, the picture, goes with it and is bent by it.
+fn pool(s: &Sheet, images: &[&Image], at: Vec2, color: Vec3) -> Vec4 {
+    let r = s.half[0] / POOL_REACH;
+    let at = at / r;
+    let d = at.length();
+    let t = s.p;
+    let pitch = s.pitch[0].max(s.pitch[1]) / r;
+    let inside = edge(1.0 - d, pitch);
+    // from calm to the blow and to calm again
+    let rough = if t < 0.0 { 0.0 } else { ramp(t / 0.05) * ramp((POOL_LONG - t) / 0.6) };
+    let (mut lean, mut high, mut there, mut dark) = (Vec2::ZERO, 0.0, 0.0, 0.0);
+    if t >= 0.0 {
+        // each seed is turned its own way
+        let (sn, cs) = (s.seed * 2.4).sin_cos();
+        let own = |p: Vec2| Vec2::new(p.x * cs + p.y * sn, p.y * cs - p.x * sn);
+        let img = images[s.tex as usize];
+        (lean, high, there) = splash(img, own(at), t);
+        lean = Vec2::new(lean.x * cs - lean.y * sn, lean.y * cs + lean.x * sn) * rough;
+        // what was thrown out lands and is no more
+        let gone = (1.0 - ramp((1.3 - t) / 0.55)) * ((d - 0.98) * 10.0).clamp(0.0, 1.0);
+        // sharp on the screen, but no sharper than it was worked out
+        let wide = (pitch * SPLASH.0 as f32 / (4.0 * POOL_REACH)).clamp(0.3, 1.0);
+        there = ((there - 0.42 - gone) / wide + 0.5).clamp(0.0, 1.0);
+        if d > 0.9 {
+            // what flies throws a shadow on the table
+            dark = ((splash(img, own(at + Vec2::new(-0.05, 0.09)), t).2 - 0.2) / 0.6).clamp(0.0, 1.0) * 0.36 * (1.0 - 2.0 * gone).max(0.0);
+        }
+    }
+    let all = inside.max(there);
+    if all.max(dark) <= 0.0 {
+        return Vec4::ZERO;
+    }
+    let mut c = color;
+    let nz = (1.0 - lean.length_squared()).max(0.04).sqrt();
+    let fly = ((high - 0.62) / 0.7).max((d - 0.95) * 4.0).clamp(0.0, 1.0) * rough;
+    if s.over != NO_PICTURE {
+        let img = images[s.over as usize];
+        let show = |p: Vec2, level: f32| {
+            // beyond the wall lies what is on this side of it
+            let m = p.length().max(1e-6);
+            let wall = 1.0 - 0.13 * rough;
+            let p = if m > wall { p * ((2.0 * wall - m).max(0.0) / m) } else { p };
+            let c = picture(img, &img.levels, 0.0, (p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5, level);
+            c.truncate() / c.w.max(0.02)
+        };
+        // thin liquid high above is the broth alone, without what swims in it
+        c = show(at - lean * (0.45 * high).min(0.5), s.level + fly).lerp(color, 0.75 * fly);
+    }
+    // which way the lean goes on the screen
+    let x = Vec2::new(s.to[0][0], -s.to[0][1]).normalize_or(Vec2::X);
+    let y = Vec2::new(s.to[1][0], -s.to[1][1]).normalize_or(Vec2::Y);
+    let n = (x * lean.x + y * lean.y).extend(nz);
+    let lit = n.dot(Vec3::new(-0.501, 0.602, 0.622));
+    let back = n.dot(Vec3::new(0.62, -0.18, 0.764));
+    // broad light keeps the liquid's own colour, only the lamps themselves are white
+    let side = (1.0 - nz).powi(3);
+    c *= 1.0 + 0.42 * (lit.max(0.2) - 0.622) + 0.25 * fly * ramp((lit - 0.78) / 0.18) + 0.3 * side;
+    c += Vec3::splat(0.75 * ramp((lit - 0.964) / 0.03) + 0.5 * ramp((back - 0.984) / 0.014) + 0.06 * side);
+    if inside > 0.0 && there < 1.0 && rough > 0.0 {
+        // the bottom, wet and in shadow
+        let under = 1.0 - 0.25 * rough;
+        let b = if s.over != NO_PICTURE {
+            let img = images[s.over as usize];
+            let c = picture(img, &img.levels, 0.0, (at.x + 1.0) * 0.5, (1.0 - at.y) * 0.5, s.level + 1.5 * rough);
+            c.truncate() / c.w.max(0.02)
+        } else {
+            color
+        };
+        c = (b * under).lerp(c, there);
+    }
+    // thin broth is see-through where one looks straight into it
+    let all = all * (1.0 - 0.4 * fly * (1.0 - inside) * ((nz - 0.55) / 0.4).clamp(0.0, 1.0));
+    c.clamp(Vec3::ZERO, Vec3::ONE).extend(1.0) * all + Vec4::new(0.0, 0.0, 0.0, (1.0 - all) * dark)
+}
+
+/// What a picture looks like from far away.
+fn mean(img: &Image) -> Vec3 {
+    let l = &img.levels[img.levels.len() - 1];
+    let sum: Vec4 = (0..l.w * l.h).map(|i| Vec4::from(unpack(img.dots[(l.start + i) as usize]))).sum();
+    sum.truncate() / sum.w.max(1e-3)
+}
+
+/// From 0 to 1, smoothly at both ends.
+#[inline]
+fn ramp(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
 }
 
 /// Lay a film over a dot.

@@ -143,7 +143,7 @@ impl Runs {
             let one = |s: &Sheet| {
                 let [x0, y0, x1, y1] = lepka_core::sheet::frame_of(s);
                 // smoke takes long to work out
-                x1.min(w).saturating_sub(x0) as f32 * y1.min(h).saturating_sub(y0) as f32 * if matches!(s.kind, 2 | 3) { 4.0 } else { 1.0 }
+                x1.min(w).saturating_sub(x0) as f32 * y1.min(h).saturating_sub(y0) as f32 * if matches!(s.kind, 2 | 3 | 8) { 4.0 } else { 1.0 }
             };
             lists[0][r.start as usize..r.end as usize].iter().map(one).sum::<f32>() / (w * h) as f32
         };
@@ -575,8 +575,11 @@ impl Gpu {
         let runs = Runs::new(&lists, &fixed, size);
         for (m, l) in moments.iter().zip(&mut lists) {
             let base = self.pictures(&m.stage.world.pictures);
-            for s in l.iter_mut().filter(|s| matches!(s.kind, 0 | 3 | 7)) {
+            for s in l.iter_mut().filter(|s| matches!(s.kind, 0 | 3 | 7 | 8)) {
                 s.tex = base[s.tex as usize];
+                if s.over != lepka_core::world::NO_PICTURE {
+                    s.over = base[s.over as usize];
+                }
             }
         }
         let has_solids = |m: &Moment| !m.stage.body.field.code.is_empty() || m.stage.world.ground.is_some();

@@ -82,6 +82,22 @@ fn cut_out_and_laid_back() {
     assert!(far < 120 * 90 * 3 / 50, "{far} numbers of {} differ", 120 * 90 * 3);
 }
 
+/// A pool is its picture while it is calm, throws liquid over the rim after a blow
+/// and is that picture again in the end.
+#[test]
+fn a_pool_splashes_and_calms_down() {
+    let show = |t: f64| draw(vec![world(&format!("screen(160, 160) sky(#000, #000) pool(40, {t}, \"ramp.png\") at (80, 80, 0) color #fa4"), 0.0)], (160, 160), 1);
+    let (calm, blown, last) = (show(-1.0), show(0.6), show(1.749));
+    // the ramp is stretched over the whole vessel
+    let mid = at(&calm, 80, 80);
+    assert!((mid[0] - 126).abs() < 8 && (mid[1] - 117).abs() < 8 && (mid[2] - 90).abs() < 4, "the calm middle is {mid:?}");
+    let outside = |p: &Picture| (0..160 * 160u32).filter(|i| ((i % 160) as f32 - 79.5).hypot((i / 160) as f32 - 79.5) > 42.0 && at(p, i % 160, i / 160).iter().sum::<i32>() > 60).count();
+    assert_eq!((outside(&calm), outside(&last)), (0, 0));
+    assert!(outside(&blown) > 600, "only {} dots are over the rim", outside(&blown));
+    let far = calm.rgb.iter().zip(&last.rgb).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 6)).count();
+    assert!(far < 200, "{far} dots have not come back");
+}
+
 /// Out of focus there is as much of a picture as in focus, only spread.
 #[test]
 fn blur_keeps_the_amount() {

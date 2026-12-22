@@ -479,6 +479,9 @@ impl<'a> Eval<'a> {
         }
         let mut what = what;
         if let What::Flat(f) = &mut what {
+            if f.kind == FlatKind::Pool {
+                f.tint = tint;
+            }
             if f.kind == FlatKind::Picture {
                 (f.tint, f.p) = (tint, bright);
                 f.seed = blur;
@@ -798,6 +801,18 @@ impl<'a> Eval<'a> {
                 let (w, h) = (self.num_of(&a[0], 1.0)?, self.num_of(&a[1], 1.0)?);
                 let turns = self.num_of(&a[2], self.t / self.world.length)?;
                 flat_def(FlatKind::Steam, w, h, turns - turns.floor(), self.num_of(&a[3], 0.0)?, self.shown(crate::shelf::Image::steam()))
+            }
+            "pool" => {
+                let a = self.named(kind, &n.args, &["r", "t", "file", "seed"], 2, sp)?;
+                let (r, t) = (self.num_of(&a[0], 1.0)?, self.num_of(&a[1], 0.0)?);
+                let over = if a[2].is_some() { self.picture(&a[2], None)? } else { NO_PICTURE };
+                let t = if (0.0..crate::sheet::POOL_LONG as f64).contains(&t) { t } else { -1.0 };
+                let w = 2.0 * r * crate::sheet::POOL_REACH as f64;
+                let mut what = flat_def(FlatKind::Pool, w, w, t, self.num_of(&a[3], 0.0)?, self.shown(crate::shelf::Image::splash()))?;
+                if let Some(What::Flat(f)) = &mut what {
+                    f.over = over;
+                }
+                Ok(what)
             }
             "light" | "spark" => {
                 let a = self.named(kind, &n.args, &["r"], 1, sp)?;
@@ -1172,7 +1187,7 @@ fn flat_def(kind: FlatKind, w: f64, h: f64, p: f64, seed: f64, tex: u32) -> Res<
     if w.min(h) <= 1e-5 {
         return Ok(None);
     }
-    Ok(Some(What::Flat(FlatDef { kind, half: Vec2::new(w as f32, h as f32) * 0.5, p: p as f32, seed: seed as f32, tex, tint: None })))
+    Ok(Some(What::Flat(FlatDef { kind, half: Vec2::new(w as f32, h as f32) * 0.5, p: p as f32, seed: seed as f32, tex, over: NO_PICTURE, tint: None })))
 }
 
 /// Rounding that keeps the size: the part takes the value, the outer property is used up.

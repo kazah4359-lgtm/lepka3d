@@ -11,19 +11,18 @@ let a = 360 * loop
 
 piece: group at (60, 60, 0) turn (a, 24, 18) {
   if kind == 0 {
-    // a curl of carrot, thin and flat
-    let c(u) = (44 * sin(u * 100), 15 * cos(u * 170) - 6, 15 * sin(u * 150))
-    group size (1, 1, 0.5) {
-      for i in 0..11 {
-        let u = i / 10 * 2 - 1
-        if i < 10 { limb(c(u), c(u + 0.2), 9 - 4.5 * u ^ 2, 9 - 4.5 * (u + 0.2) ^ 2) color mix(#ff7614, #ffa336, 0.5 + 0.5 * u) }
-      }
+    // a strip cut from a carrot: sharp edges, a little bent and twisted
+    group turn (0, 0, 90) {
+      box(12, 88, 7) round 1 bump (0.35, 0.12) twist 0.5 bend 0.55 color mat(#d85c00, rough=0.5)
     }
   }
   if kind == 1 {
-    group turn (0, 30, 0) {
-      ring(27, 5.5) color mat(mix(#8fce3f, #6fb52e, 0.6), rough=0.3) size (1, 1.5, 0.9)
-      ring(17, 2.6) at (2, 0, 1) color mat(#b9dc6a, rough=0.3) size (1, 1.8, 0.92)
+    // a slice of a green onion: two thin rings, one in the other, pale inside
+    group turn (0, 34, 0) size (1, 0.9, 1) {
+      ring(27, 2.6) size (1, 3, 1) color mat(#4f8a1c, rough=0.25)
+      ring(24.4, 1.7) size (1, 4.2, 1) color mat(#b7cf72, rough=0.3)
+      ring(15, 1.8) at (3, 0, 2) size (1, 4, 0.9) color mat(#a3c455, rough=0.28)
+      ring(13.2, 1.1) at (3, 0, 2) size (1, 5, 0.9) color mat(#dde6ac, rough=0.3)
     }
   }
   if kind == 2 { box(46, 44, 48) round 5 bump (0.5, 0.05) color mat(#d81f35, rough=0.35) }

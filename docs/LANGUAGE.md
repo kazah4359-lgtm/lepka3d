@@ -82,7 +82,7 @@ Order does not matter. They go after the shape (and also after its block).
 | `mirror x` | also a mirrored copy: eyes, arms, ears. Also `y`, `z` |
 | `round r` | rounds edges (on box, tube, cone, slab) or fattens anything else |
 | `shell t` | hollow with walls `t` thick; open it with `cut` |
-| `twist d`, `bend d` | degrees per unit along Y |
+| `twist d`, `bend d` | degrees per unit along Y. A thing 90 units tall in a `screen` scene wants about 0.5 |
 | `bump (height, freq)` | uneven surface: stone, fur, bark |
 | `show x` | there only while x > 0 |
 
@@ -105,6 +105,7 @@ work as usual; `color` without a picture is the colour of the thing itself.
 | `card(w, h)` | a plain rectangle; `round 8` rounds its corners |
 | `puff(r, seed)` | a ball of smoke, dust or flour. Another seed is another shape |
 | `steam(w, h, turns, seed)` | steam over a wide pot, worked out as a real flow of hot air. The pot is `0.6 * w` wide, its middle at a quarter of the height: `steam(400, 500, loop * 3) at pot + (0, 130, 0)`. The same again after every whole turn; a turn looks right in 3 to 4 seconds. Two of them with other sizes and seeds look richer |
+| `pool(r, t, "soup.png", seed)` | soup, tea, paint in a round vessel seen from above, `t` seconds after something fell into it: the surface swings, laps over the rim, throws fingers and drops and is calm again after 1.75 s. Before 0 it is calm. `r` is the inner radius; the picture is a square whose sides touch that circle, and the liquid bends it. `color` is the broth itself, what thin liquid looks like: `pool(95, after(3.4), "soup.png") at bowl color #ee941c`. Without a picture all of it has that colour. Another seed turns the splash |
 | `light(r)` | a soft spot of light that is added to what is behind it |
 | `spark(r)` | a star that glints |
 | `hoop(r, thick)` | a ring of light: the front of a blast |

@@ -285,6 +285,21 @@ pub fn report(scene: &Scene, t: f64, knobs: &HashMap<String, f64>) -> Res<Report
         }
         let own = Field::of(&world, &[i], None);
         let Some(b) = own.bounds else { continue };
+        let most = it.twist.abs().max(it.bend.abs());
+        if most > 0.0 {
+            // both are for one unit of height, which is little on a screen of dots
+            let tall = b.size().max_element() / places[i as usize].matrix3.y_axis.length().max(1e-9);
+            if most * tall > 1440.0 {
+                let word = if it.twist.abs() >= it.bend.abs() { "twist" } else { "bend" };
+                tell(
+                    &mut notes,
+                    it.span,
+                    tr!("`{}` закручивает эту фигуру примерно на {:.0} оборотов", "`{}` turns this shape around about {:.0} times", word, most * tall / 360.0),
+                    tr!("число это градусы на одну единицу высоты, а высота здесь {:.0}: попробуй {:.2}", "the number is degrees for one unit of height, and it is {:.0} tall: try {:.2}", tall, 40.0 / tall),
+                );
+                continue;
+            }
+        }
         let leaf = match &it.what {
             What::Prim(_) => true,
             What::Flat(_) => continue,

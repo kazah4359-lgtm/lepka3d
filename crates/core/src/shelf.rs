@@ -88,14 +88,20 @@ impl Image {
     /// The steam worked out by `examples/bake_steam.rs`.
     pub fn steam() -> Arc<Image> {
         static STEAM: OnceLock<Arc<Image>> = OnceLock::new();
-        STEAM
-            .get_or_init(|| {
-                let mut r = png::Decoder::new(std::io::Cursor::new(include_bytes!("../assets/steam.png"))).read_info().expect("the steam is a picture");
-                let mut buf = vec![0; r.output_buffer_size().unwrap_or(0)];
-                let i = r.next_frame(&mut buf).expect("the steam is whole");
-                Arc::new(Image::raw(i.width, i.height, &buf[..i.buffer_size()]))
-            })
-            .clone()
+        STEAM.get_or_init(|| Image::own(include_bytes!("../assets/steam.png"))).clone()
+    }
+
+    /// The splash worked out by `examples/bake_splash.rs`.
+    pub fn splash() -> Arc<Image> {
+        static SPLASH: OnceLock<Arc<Image>> = OnceLock::new();
+        SPLASH.get_or_init(|| Image::own(include_bytes!("../assets/splash.png"))).clone()
+    }
+
+    fn own(png: &[u8]) -> Arc<Image> {
+        let mut r = png::Decoder::new(std::io::Cursor::new(png)).read_info().expect("it is a picture");
+        let mut buf = vec![0; r.output_buffer_size().unwrap_or(0)];
+        let i = r.next_frame(&mut buf).expect("it is whole");
+        Arc::new(Image::raw(i.width, i.height, &buf[..i.buffer_size()]))
     }
 
     pub fn png(data: &[u8]) -> Result<Image, String> {

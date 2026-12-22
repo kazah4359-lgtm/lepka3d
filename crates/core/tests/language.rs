@@ -204,6 +204,7 @@ fn the_report_sees_what_is_wrong() {
         ("group { cut ball(1) ball(1) at (0, 1, 0) }", "nothing before this shape"),
         ("length(2) a: ball(1) at (t, 1, 0)", "`a` jumps by 2.00"),
         ("camera((0, 1, 5), look=(0, 1, 9)) ball(1) at (0, 1, 0)", "the camera sees almost nothing"),
+        ("screen(120, 120) box(12, 88, 8) twist 35 at (60, 60, 0)", "`twist` turns this shape around about"),
     ] {
         let all = remarks(src).join("\n");
         assert!(all.contains(word), "{src}\nno «{word}» in:\n{all}");

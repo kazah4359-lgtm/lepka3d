@@ -75,6 +75,8 @@ pub enum FlatKind {
     Hoop = 6,
     /// The shadow of a picture. Not written by hand: `shadow` makes it.
     Shade = 7,
+    /// Liquid in a round vessel after a blow. p = seconds since then, less than 0 when it is calm.
+    Pool = 8,
 }
 
 impl FlatKind {
@@ -84,6 +86,8 @@ impl FlatKind {
     }
 }
 
+pub const NO_PICTURE: u32 = u32::MAX;
+
 #[derive(Clone, Copy, Debug)]
 pub struct FlatDef {
     pub kind: FlatKind,
@@ -92,6 +96,8 @@ pub struct FlatDef {
     pub seed: f32,
     /// Which of `World::pictures`.
     pub tex: u32,
+    /// Another one: what the liquid of a pool looks like. `NO_PICTURE` for one plain colour.
+    pub over: u32,
     /// Colour a picture is multiplied with, if any.
     pub tint: Option<Vec3>,
 }

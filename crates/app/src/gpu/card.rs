@@ -194,6 +194,9 @@ mod tests {
             puff(40, 3) at (165, 60, 25) color #dde opacity 0.8
             steam(80, 120, 0.37, 2) at (250, 110, 0) color #fff opacity 0.9
             light(50) at (60, 60, 0) color #fc6 opacity 0.6
+            pool(38, 0.45, \"round.png\", 1) at (110, 60, 5) turn (0, 0, 25)
+            pool(26, 0.7) at (255, 180, 5) color #c33
+            pool(18, -1, \"round.png\") at (30, 30, 5)
             spark(30) at (290, 210, 0) color #ff8 glow 1
             hoop(60, 5) at (160, 120, 0) color #48f glow 0.6
         ";
