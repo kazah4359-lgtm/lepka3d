@@ -264,7 +264,7 @@ impl Field {
     }
 
     /// The box around a primitive, in the space it is measured in.
-    fn corners(&self, q: &Prim) -> [Vec3; 8] {
+    pub fn corners(&self, q: &Prim) -> [Vec3; 8] {
         let kind = [
             PrimKind::Ball,
             PrimKind::Egg,

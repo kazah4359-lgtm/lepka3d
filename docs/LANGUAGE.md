@@ -85,8 +85,37 @@ Order does not matter. They go after the shape (and also after its block).
 | `bump (height, freq)` | uneven surface: stone, fur, bark |
 | `show x` | there only while x > 0 |
 
-There is no transparency yet. Glass: a polished solid (`rough=0.05`) or an open
-shell. Steam and smoke: a few thin white `rope`s or `clay` puffs that rise and shrink.
+Solid things cannot be seen through. Glass: a polished solid (`rough=0.05`) or an
+open shell.
+
+## Flat things
+
+Pictures, smoke and light. They have no thickness, may be see-through, take no part
+in `cut`, `keep`, `paint` and `clay`, and give no light to solids. Solids and flat
+things hide each other by depth. `at`, `turn`, `size`, `pivot`, `show` and `color`
+work as usual; `color` without a picture is the colour of the thing itself.
+
+| flat thing | what it is |
+|---|---|
+| `picture("soup.png", w, h)` | a .png with its transparency; the path starts at the scene file. Without `w` and `h`: its own size in `screen` scenes, one unit tall elsewhere. With `w` alone the shape is kept. `color` tints it |
+| `card(w, h)` | a plain rectangle; `round 8` rounds its corners |
+| `puff(r, seed)` | a ball of smoke, dust or flour. Another seed is another shape |
+| `steam(w, h, turns, seed)` | steam that rises from the middle of its lower edge. The same again after every whole turn: `steam(200, 300, loop * 4)` |
+| `light(r)` | a soft spot of light that is added to what is behind it |
+| `spark(r)` | a star that glints |
+| `hoop(r, thick)` | a ring of light: the front of a blast |
+
+`puff`, `steam`, `light` and `spark` always face the camera.
+
+| property | meaning |
+|---|---|
+| `opacity x` | 0 not there .. 1 solid. On a group: for all flat things in it |
+| `bright x` | the picture lighter or darker, 1 as it is |
+| `shadow [right, up, blur, darkness]` | a shadow on what is behind: `shadow [6, -10, 8, 0.5]`. On a group its pictures cast one together |
+| `shine x` or `shine (place, width, strength)` | a band of light over a picture; `place` runs from 0 (left edge) to 1 (right edge) |
+| `layer z` | nearer (or with minus farther) by so much, but just as large on the screen. For things at the top level |
+
+Of two flat things at the same distance the later one is in front.
 
 ## Values
 
@@ -96,7 +125,8 @@ shell. Steam and smoke: a few thin white `rope`s or `clay` puffs that rise and s
 - `for i in 0..12 { ... }`, `if cond { ... } else { ... }`.
 - `mat(color, rough=0.65, metal=0, glow=0)`.
 - Points add and multiply: `hip + (0, 1, 0)`, `p * 2`, `p.y`.
-- `+ - * / % ^`, `< > <= >= == !=` (1 or 0).
+- `+ - * / % ^`, `< > <= >= == !=` (1 or 0), `&&` and `||`.
+- `"text"` in quotes, and lists `[a, b, c]`: `pick(["a.png", "b.png"], i)`.
 
 | function | gives |
 |---|---|
@@ -110,6 +140,9 @@ shell. Steam and smoke: a few thin white `rope`s or `clay` puffs that rise and s
 | `noise(x, seed)` | smooth wander, -1..1 |
 | `rand(i, seed)` | 0..1, always the same for the same i |
 | `when(cond, a, b)` | a or b |
+| `pick([a, b, c], i)` | number i of a list, from 0, round and round |
+| `exp(x)` | |
+| `pixel("map.png", x, y)` | how bright a dot of a picture is, 0..1, or 0 where it is empty; x from the left, y from the top. Patterns: draw something where it is bright |
 | `len dist dot cross unit` | points |
 | `polar(deg, r, y)` | point on a circle, 0 is front, 90 is right |
 | `elbow(a, b, len, dir)` | where the middle joint of an `arm` is |
@@ -120,6 +153,20 @@ shell. Steam and smoke: a few thin white `rope`s or `clay` puffs that rise and s
 `t` is seconds, `loop` goes from 0 to 1 over the clip, `length(4)` sets the clip.
 Clips repeat, so make motion from `loop` with **whole** numbers of cycles:
 `sin(360 * loop * 3)`, `bounce(loop * 4)`, `frac(loop * 2 + shift)`.
+
+Things that happen once: `after(2.5)` is how many seconds ago the moment 2.5 was.
+It goes round the clip, so it runs from minus half the length to plus half, and what
+starts near the end carries on at the beginning. Before the moment it is below zero.
+
+| function | gives, with `x = after(moment)` |
+|---|---|
+| `fade(x, k)` | 1 at once, then dies down; larger k is faster (3 slow, 9 fast) |
+| `pulse(x, up, down)` | 0 to 1 in `up` seconds and back in `down` |
+| `spring(x, f, d)` | from 0 to 1, overshooting: `f` swings a second, `d` how fast they die. Good for `size` |
+| `shiver(x, f, d)` | swings around 0 and calms down |
+| `throw(from, speed, gravity, x)` | the point where a thrown thing is |
+
+`splash: for i in 0..30 { let x = after(1) if x > 0 { if x < 0.8 { ball(0.03) at throw(p, (rand(i) - 0.5, 2 + rand(i, 1), 0), 9, x) } } }`
 
 What makes motion alive:
 
@@ -139,6 +186,30 @@ Top level, all optional.
 - `lamp(at, color, power=2, radius=0.15)`: up to eight.
 - `ground(color, rough=0.9, y=0)` or `ground(off)`.
 - `length(seconds)`, `fps(30)`.
+- `shutter(0.5)`: for what share of a frame the camera's shutter is open. Fast things
+  are blurred along their way in clips; 0 switches it off.
+- `halo(strength, size=0.2)`: light around everything that glows (`glow`, `light`,
+  `spark`, `hoop`). It is on by default; `size` is a share of the picture's height.
+
+### Things done to the whole picture
+
+- `shake(by, zoom=1, turn=0)`: moves the finished picture. A blow:
+  `shake((10 * fade(x, 9) * sin(x * 4700), 0))`.
+- `shock(at, r, width, push)`: a wave that bends the picture along a circle:
+  `shock(p, when(x > 0, 900 * x, 0), 40, 12 * fade(x, 3))`.
+- `ripple(at, r, strength, turns)`: moving water inside a circle: soup in a plate.
+
+### Screens for ads
+
+`screen(480, 1520)` sets everything up for a flat ad: the picture has this size, one
+unit is one dot, (0, 0) is the lower left corner, y goes up, the plane z = 0 fills the
+picture exactly, and there is no ground. Pictures come out dot for dot. Solid things
+(`word`, `ball`, flying bits) stand among them as usual: give them z = 20 or more to
+keep them in front. `screen(w, h, far=2)`: with a smaller `far` nearer things grow more.
+
+Order of the text is the order of layers. Clips are H.264, yuv420p, and repeat without a
+seam as long as everything comes from `loop` and `after`. `examples/ad/soup.lepka` shows
+it all.
 
 ## Commands
 
@@ -149,8 +220,13 @@ lepka look cat.lepka --focus hero    the sides show this part alone, without wal
 lepka shot cat.lepka --focus head --from right     one part up close
 lepka shot cat.lepka --fine 64 --size 1920x1080    a finished picture
 lepka movie cat.lepka -o cat.mp4                   quick light; add --fine 24 for the final one
+lepka movie cat.lepka -o cat.mp4 --part 2-3.5      only these seconds, to check them
+lepka bench                                        how fast this computer makes clips
 lepka mesh cat.lepka -o cat.glb
 ```
+
+`movie` uses the graphics card when there is a real one and says which; `--cpu` and
+`--card` choose by hand, `--sharp` leaves out the blur of moving things.
 
 `--fine` costs time: rays x dots. On four cores 480x270 with 24 rays takes a few
 seconds, 1920x1080 with 64 rays several minutes. Try it small first. A name that

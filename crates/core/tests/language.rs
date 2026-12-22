@@ -41,6 +41,16 @@ fn values() {
         ("polar(90, 2).x", 2.0),
         ("mix((0, 0, 0), (4, 0, 0), 0.25).x", 1.0),
         ("clamp(7, 0, 3)", 3.0),
+        ("(1 < 2 && 2 < 1) + (1 < 2 || 2 < 1) * 3", 3.0),
+        // `&&` binds closer than `||`
+        ("1 || 0 && 0", 1.0),
+        ("pick([4, 5, 6], 4)", 5.0),
+        ("fade(-1, 3) + fade(0, 3)", 1.0),
+        ("pulse(0.1, 0.1, 0.3)", 1.0),
+        ("spring(0, 3, 7) + shiver(0, 3, 7)", 0.0),
+        ("throw((0, 0, 0), (2, 5, 0), 10, 0.5).x", 1.0),
+        // the clip is four seconds long: what happens at its end was just now
+        ("after(3.5)", 0.5),
     ] {
         assert!((x(e) - want).abs() < 1e-5, "{e} = {} and not {want}", x(e));
     }
@@ -174,9 +184,12 @@ fn knobs_and_colours_are_written_back() {
 }
 
 fn remarks(src: &str) -> Vec<String> {
-    let s = Scene::parse(src).unwrap();
-    let r = look::report(&s, 0.0, &HashMap::new()).unwrap();
-    r.notes.iter().map(|n| n.show("f", src)).collect()
+    remarks_of(&Scene::parse(src).unwrap())
+}
+
+fn remarks_of(s: &Scene) -> Vec<String> {
+    let r = look::report(s, 0.0, &HashMap::new()).unwrap();
+    r.notes.iter().map(|n| n.show("f", &s.src)).collect()
 }
 
 #[test]
@@ -200,19 +213,19 @@ fn the_report_sees_what_is_wrong() {
 fn examples_are_clean() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
     let mut n = 0;
-    for f in std::fs::read_dir(dir).unwrap() {
+    for f in std::fs::read_dir(dir).unwrap().chain(std::fs::read_dir(format!("{dir}/ad")).unwrap()) {
         let path = f.unwrap().path();
         if path.extension().is_none_or(|e| e != "lepka") {
             continue;
         }
         n += 1;
         let src = std::fs::read_to_string(&path).unwrap();
-        let s = Scene::parse(&src).unwrap_or_else(|d| panic!("{}", d.show("f", &src)));
+        let s = Scene::parse_in(&src, Scene::shelf_in(path.parent().unwrap())).unwrap_or_else(|d| panic!("{}", d.show("f", &src)));
         let len = s.at(0.0, &HashMap::new()).unwrap().length;
         for k in 0..20 {
             s.at(len * k as f64 / 20.0, &HashMap::new()).unwrap_or_else(|d| panic!("{}", d.show("f", &src)));
         }
-        let notes = remarks(&src);
+        let notes = remarks_of(&s);
         assert!(notes.is_empty(), "{}:\n{}", path.display(), notes.join("\n"));
     }
     assert!(n >= 3);

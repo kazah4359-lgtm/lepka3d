@@ -7,7 +7,7 @@ use crate::field::{Body, Bounds, Field, Prim};
 use crate::render::{GROUND, NOTHING, Picture, SIDES, Stage, cells_for};
 use crate::{Scene, tr};
 use crate::world::{Camera, What, World};
-use glam::Vec3;
+use glam::{Affine3A, Vec3};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -86,17 +86,40 @@ pub fn close_up(stage: &Stage, item: u32, aspect: f32) -> Camera {
     best.0
 }
 
+/// The box around an item: its surface and its flat things.
+fn room(w: &World, places: &[Affine3A], i: u32) -> Option<Bounds> {
+    let mut all = extent(Field::of(w, &[i], None));
+    let mut next = vec![i];
+    while let Some(i) = next.pop() {
+        match &w.items[i as usize].what {
+            What::Group(kids) => next.extend(kids),
+            What::Flat(f) => {
+                let half = f.half.extend(0.0);
+                let b = Bounds { min: -half, max: half }.moved(&places[i as usize]);
+                all = Some(all.map_or(b, |a| a.join(b)));
+            }
+            What::Prim(_) => {}
+        }
+    }
+    all
+}
+
 /// Does anything change with time?
 pub fn moves(scene: &Scene, knobs: &HashMap<String, f64>) -> Res<bool> {
     let first = crate::eval::eval(scene, 0.0, knobs)?;
     let a = Field::new(&first);
+    let flat = |w: &World| {
+        let cam = w.camera.unwrap_or(Camera { from: Vec3::Z * 10.0, look: Vec3::ZERO, lens: 45.0 });
+        bytemuck::cast_slice::<_, u8>(&crate::sheet::sheets(w, &cam, 256, 256)).to_vec()
+    };
     for k in [0.137, 0.41, 0.73] {
         let w = crate::eval::eval(scene, first.length * k, knobs)?;
         let b = Field::new(&w);
         let same = a.code == b.code
             && a.prims.iter().zip(&b.prims).all(|(x, y)| x.inv == y.inv && x.p == y.p)
             && a.mats.len() == b.mats.len()
-            && a.mats.iter().zip(&b.mats).all(|(x, y)| x.color == y.color && x.glow == y.glow);
+            && a.mats.iter().zip(&b.mats).all(|(x, y)| x.color == y.color && x.glow == y.glow)
+            && flat(&first) == flat(&w);
         let camera = match (first.camera, w.camera) {
             (Some(a), Some(b)) => a.from == b.from && a.look == b.look,
             _ => true,
@@ -138,17 +161,24 @@ pub fn report(scene: &Scene, t: f64, knobs: &HashMap<String, f64>) -> Res<Report
     let mut notes = Vec::new();
     let moving = moves(scene, knobs)?;
 
-    if stage.body.field.code.is_empty() {
+    let flat = world.items.iter().filter(|i| matches!(i.what, What::Flat(_))).count();
+    if stage.body.field.code.is_empty() && flat == 0 {
         facts.push(tr!("В сцене нет ни одной фигуры.", "There are no shapes in the scene."));
         return Ok(Report { facts, notes });
     }
-    let b = extent(stage.body.field.clone()).unwrap_or(stage.bounds);
+    let places = crate::film::places(&world);
+    let b = world.roots.iter().filter_map(|i| room(&world, &places, *i)).reduce(Bounds::join).unwrap_or(stage.bounds);
     let s = b.size();
     facts.push(tr!(
         "Момент {:.2} с. Размер {:.2} x {:.2} x {:.2}, от {} до {}. Фигур: {}.",
         "Time {:.2} s. Size {:.2} x {:.2} x {:.2}, from {} to {}. Shapes: {}.",
         t, s.x, s.y, s.z, xyz(b.min), xyz(b.max), stage.body.field.prims.len()
     ));
+    if let Some((w, h)) = world.finish.size {
+        facts.push(tr!("Экран {}x{}, плоских вещей: {}.", "The screen is {}x{}, flat things: {}.", w, h, flat));
+    } else if flat > 0 {
+        facts.push(tr!("Плоских вещей: {}.", "Flat things: {}.", flat));
+    }
     facts.push(if moving {
         tr!("Есть движение, ролик {:.2} с.", "It moves; the clip is {:.2} s long.", world.length)
     } else {
@@ -169,7 +199,11 @@ pub fn report(scene: &Scene, t: f64, knobs: &HashMap<String, f64>) -> Res<Report
         }
     }
 
-    let own = stage.draft(&stage.camera(16.0 / 9.0), 480, 270, 1);
+    let (w, h) = world.finish.size.map_or((480, 270), |(w, h)| {
+        let k = 480.0 / w.max(h) as f32;
+        ((w as f32 * k).ceil() as u32, (h as f32 * k).ceil() as u32)
+    });
+    let own = stage.draft(&stage.camera(w as f32 / h as f32), w, h, 1);
     let mut share = vec![0u32; world.items.len()];
     for &id in own.ids.iter().filter(|&&i| i != NOTHING && i != GROUND) {
         for i in world.path(id) {
@@ -193,7 +227,7 @@ pub fn report(scene: &Scene, t: f64, knobs: &HashMap<String, f64>) -> Res<Report
         for &(i, copies, dots) in named.iter().take(80) {
             let it = &world.items[i as usize];
             let line = line_col(src, it.span.start as usize).0;
-            let Some(b) = extent(Field::of(&world, &[i], None)) else { continue };
+            let Some(b) = room(&world, &places, i) else { continue };
             let s = b.size();
             let name = if copies > 1 { format!("{} x{copies}", world.name(i)) } else { world.name(i) };
             let kind = match it.op {
@@ -204,6 +238,9 @@ pub fn report(scene: &Scene, t: f64, knobs: &HashMap<String, f64>) -> Res<Report
             };
             let seen = if it.op != Op::Add {
                 String::new()
+            } else if dots == 0 && Field::of(&world, &[i], None).code.is_empty() {
+                // smoke and light are never counted
+                tr!("прозрачное или не в кадре", "see-through or not in the picture")
             } else if dots == 0 {
                 tr!("не в кадре", "not in the picture")
             } else {
@@ -534,6 +571,9 @@ pub fn sheet(scene: &Scene, t: f64, knobs: &HashMap<String, f64>, only: Option<u
     let stage = Stage::new(world.clone(), cells_for(&world, false));
     let part = only.map(|i| Stage::with(world.clone(), Field::of(&world, &[i], None), 64));
     let moving = moves(scene, knobs)?;
+    if let Some(size) = world.finish.size {
+        return screens(scene, t, knobs, size, moving);
+    }
     const W: u32 = 480;
     const H: u32 = 360;
     const G: u32 = 4;
@@ -570,6 +610,40 @@ pub fn sheet(scene: &Scene, t: f64, knobs: &HashMap<String, f64>, only: Option<u
         for (k, p) in frames.into_iter().enumerate() {
             out.put(k as u32 * (sw + G), 2 * (H + G), &p?);
         }
+    }
+    Ok(out)
+}
+
+/// A flat ad has no sides to look at: show moments of it.
+fn screens(scene: &Scene, t: f64, knobs: &HashMap<String, f64>, (w, h): (u32, u32), moving: bool) -> Res<Picture> {
+    const WIDE: u32 = 1640;
+    const G: u32 = 4;
+    let shape = w as f32 / h as f32;
+    let cols = match shape {
+        _ if !moving => 1,
+        x if x < 0.6 => 8,
+        x if x < 1.5 => 4,
+        _ => 2,
+    };
+    let sw = if moving { WIDE / cols - G } else { w.min(WIDE) };
+    let sh = ((sw as f32 / shape) as u32).max(1);
+    let n = if moving { 8 } else { 1 };
+    let mut out = Picture::blank(cols * (sw + G) - G, n / cols * (sh + G) - G, [40, 40, 44]);
+    let frames: Vec<Res<Picture>> = (0..n)
+        .into_par_iter()
+        .map(|k| {
+            let length = crate::eval::eval(scene, t, knobs)?.length;
+            let at = (t + length * k as f64 / n as f64) % length;
+            let w = crate::eval::eval(scene, at, knobs)?;
+            let cells = cells_for(&w, true);
+            let st = Stage::new(w, cells);
+            let mut p = st.draft(&st.camera(shape), sw, sh, 2);
+            p.label(6.0, 6.0, 11.0, &tr!("{:.2} с", "{:.2} s", at));
+            Ok(p)
+        })
+        .collect();
+    for (k, p) in frames.into_iter().enumerate() {
+        out.put(k as u32 % cols * (sw + G), k as u32 / cols * (sh + G), &p?);
     }
     Ok(out)
 }

@@ -1,0 +1,80 @@
+// An ad for an upright street screen: flat pictures, 3D letters, steam, a
+// splash and a blow that shakes the frame. One unit is one dot of the screen.
+screen(480, 1200)
+length(6)
+fps(25)
+sky(#0d6b70, #053a42)
+sun((-0.5, 0.8, 1.2), #fff2dc, 2, soft=0.25)
+halo(0.7, 0.12)
+
+let HIT = 0.8                      // the price lands
+let hit = after(HIT)
+let price_at = (240, 300, 0)
+let bowl_at = (240, 730, 0)
+let drop = after(3.4)              // something falls into the soup
+
+// ------------------------------------------------------------ the whole frame
+let jolt = 9 * fade(hit, 9)
+shake((jolt * sin(hit * 4700), jolt * cos(hit * 4100)), 1 + 0.02 * fade(hit, 8))
+shock(price_at, when(hit > 0, 1100 * hit, 0), 40, 12 * fade(hit, 3))
+ripple(bowl_at, 146, 0.25 + 1.4 * fade(drop, 1.4), loop * 6)
+
+// ------------------------------------------------------------------- backdrop
+light(520) at bowl_at color #ffb24a opacity 0.35
+rays: group at bowl_at turn (0, 0, 60 * loop) {
+  for i in 0..12 { card(26, 1300) turn (0, 0, 30 * i) color #ffffff opacity 0.05 }
+}
+for i in 0..40 {
+  light(3 + 5 * rand(i)) at (480 * rand(i, 1) + 14 * sin(360 * (loop + rand(i, 2))), 1260 * frac(rand(i, 3) + loop) - 30, 0)
+    color #ffd08a opacity 0.5
+}
+
+// ----------------------------------------------------------------------- soup
+let nod = 1 + 0.03 * shiver(drop, 3, 4) + 0.02 * shiver(hit, 4, 5)
+bowl: picture("bowl.png") at bowl_at size 1.15 * nod turn (0, 0, 4 * sin(360 * loop)) shadow [10, -22, 16, 0.5]
+steam(280, 420, loop * 3) at bowl_at + (-14, 170, 0) opacity 0.7
+steam(200, 330, loop * 4 + 0.4, 5) at bowl_at + (40, 130, 0) opacity 0.45
+
+splash: group {
+  if drop > 0 { if drop < 0.9 {
+    clay(5) color mat(#ffb63e, rough=0.12) glow 0.2 {
+      for i in 0..36 {
+        let a = 360 * rand(i, 5)
+        let v = 60 + 190 * rand(i, 6)
+        ball(max(0.01, (2 + 6 * rand(i, 7) ^ 2) * (1 - smooth(0.6, 0.9, drop))))
+          at throw(bowl_at + (0, 0, 10), (cos(a) * v, sin(a) * v + 90, 420 * rand(i, 8)), 700, drop)
+      }
+    }
+    hoop(150 * drop ^ 0.5, 4) at bowl_at color #fff0c8 opacity 0.6 * fade(drop, 5)
+  } }
+}
+
+// -------------------------------------------------------------------- letters
+let ink = mat(#fff6e2, rough=0.35)
+title: group color ink {
+  word("СУП", 104, 13) at (240, 1062, 30) turn (0, 0, 2 * wave(loop * 2))
+  word("ДНЯ", 64, 8) at (240, 972, 30) turn (0, 0, 2 * wave(loop * 2 + 0.2))
+}
+let fall = when(t < 2, 1 - smooth(-0.35, 0, hit), smooth(5.2, 5.8, t))
+price: group at price_at + (0, -60, 40 + 700 * fall) turn (0, 0, 14 * fall) size 1 + 0.12 * shiver(hit, 5, 9) {
+  word("190", 150, 17) color mat(#ffcf3f, rough=0.25, metal=0) glow 0.6 * fade(hit, 5)
+}
+
+dust: group {
+  if hit > 0 { if hit < 1 {
+    for i in 0..30 {
+      let a = 12 * i
+      let far = 120 + 260 * (1 - exp(-4 * hit)) * (0.6 + 0.6 * rand(i, 11))
+      puff(50 * (0.7 + 0.6 * rand(i, 12)) * (1 + hit), i) at price_at + (cos(a) * far * 1.1, sin(a) * far * 0.55, 0)
+        color #d9f2ee opacity 0.45 * (1 - hit) ^ 1.5
+    }
+    for i in 0..24 {
+      box(12, 12, 12) round 2 size max(0.01, 1 - smooth(0.7, 1, hit)) color pick([#ffcf3f, #ff6b4a, #fff6e2], i)
+        at throw(price_at + (0, 0, 20), (420 * (rand(i, 13) - 0.5) * 2, 520 * rand(i, 14), 500 * rand(i, 15)), 1100, hit) turn (700 * hit * rand(i, 16), 600 * hit, 90 * i)
+    }
+  } }
+}
+for i in 0..3 {
+  let g = pulse(after(2 + 0.25 * i), 0.12, 0.35)
+  if g > 0 { spark(60 * g) at price_at + (pick([-150, 140, 20], i), pick([70, 20, 110], i), 0) color #fff3c8 opacity g glow 1 }
+}

@@ -11,7 +11,7 @@ use crate::render::{GROUND, Lens, Picture, Stage};
 use crate::sheet::{self, Sheet};
 use crate::shelf::Image;
 use crate::world::{Camera, What, World, decode1, linear_to_srgb};
-use glam::{Affine3A, Vec2, Vec3};
+use glam::{Affine3A, UVec2, Vec2, Vec3};
 use rayon::prelude::*;
 use std::sync::OnceLock;
 
@@ -139,6 +139,20 @@ pub fn frame(moments: &[Moment], w: u32, h: u32, rays: u32, seed: u32) -> Pictur
         let far = if moments.len() > 1 { reach(&first.stage.world, &first.cam, &last.stage.world, &last.cam, w, h) } else { Vec::new() };
         let same = moments.len() == 1;
         busy = edges(&base, w, h, |id| if same { 0.0 } else { far.get(id as usize).copied().unwrap_or(if far.is_empty() { 24.0 } else { 0.0 }) });
+        // what is not there yet at the first moment has no edges in it
+        for m in moments.iter().filter(|m| m.stage.world.items.len() != first.stage.world.items.len()) {
+            let f = &m.stage.body.field;
+            for p in &f.prims {
+                let (mut lo, mut hi) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+                for c in f.corners(p).iter().filter_map(|c| sheet::on_screen(&m.cam, w, h, *c)) {
+                    (lo, hi) = (lo.min(c.0), hi.max(c.0));
+                }
+                let (lo, hi) = ((lo - 3.0).max(Vec2::ZERO).as_uvec2(), (hi + 4.0).max(Vec2::ZERO).as_uvec2().min(UVec2::new(w, h)));
+                for y in lo.y..hi.y {
+                    busy[(y * w + lo.x.min(hi.x)) as usize..(y * w + hi.x) as usize].fill(true);
+                }
+            }
+        }
         live = vec![false; (cols * rows) as usize];
         for (i, _) in busy.iter().enumerate().filter(|(_, b)| **b) {
             live[(i as u32 / w / TILE * cols + i as u32 % w / TILE) as usize] = true;
@@ -329,7 +343,18 @@ pub fn frame(moments: &[Moment], w: u32, h: u32, rays: u32, seed: u32) -> Pictur
     develop(sum, ids, &first.stage.world, w, h, seed)
 }
 
-/// The same with real light: `rays` paths through each dot, shared by the moments.
+/// A moment drawn without any shortcuts, as light: what `frame` must come close to.
+/// Halo and grain are left out.
+pub fn whole(m: &Moment, w: u32, h: u32, k: u32) -> Vec<[f32; 3]> {
+    let (lens, j) = (m.stage.lens(&m.cam, w, h), jitter(k));
+    let mut dots: Vec<Dot> = (0..w * h).into_par_iter().map(|i| m.stage.solid(&lens, &m.cam, (i % w) as f32 + j.x, (i / w) as f32 + j.y)).collect();
+    let pics: Vec<&Image> = m.stage.world.pictures.iter().map(|p| &**p).collect();
+    sheet::paint(&sheet::sheets(&m.stage.world, &m.cam, w, h), &pics, &mut dots, w, 0);
+    let bend = Warp::new(&m.stage.world, &m.cam, w, h);
+    (0..dots.len()).map(|i| decode(bend.dot(&dots, w, h, i % w as usize, i / w as usize).0).into()).collect()
+}
+
+/// `frame` with real light: `rays` paths through each dot, shared by the moments.
 pub fn fine(moments: &[Moment], w: u32, h: u32, rays: u32, seed: u32) -> Picture {
     let part = 1.0 / moments.len() as f32;
     let mut sum = vec![(Vec3::ZERO, Vec3::ZERO); (w * h) as usize];
@@ -396,7 +421,7 @@ fn borrow(d: &[Dot], w: u32, h: u32, at: Vec2, id: u32) -> Option<(Vec3, Vec3)> 
 }
 
 /// Own space to the world for every item.
-fn places(world: &World) -> Vec<Affine3A> {
+pub(crate) fn places(world: &World) -> Vec<Affine3A> {
     let mut out = vec![Affine3A::IDENTITY; world.items.len()];
     // parents come after their children
     for i in (0..world.items.len()).rev() {
