@@ -147,13 +147,17 @@ fn steam(head: u32, o: vec2f, phase: f32, seed: f32) -> f32 {
     let i = floor(p);
     let f = p - i;
     let w = smooth_weights(f);
+    // four moments to a dot
+    let c = vec2i(a, b) >> vec2u(2u);
+    let here = start.x + vec2u(c / STEAM.z * STEAM.y) * start.y + vec2u(c % STEAM.z * STEAM.x);
     var out = 0.0;
     for (var n = 0; n < 16; n++) {
         let q = vec2i(i) + vec2i(n & 3, n >> 2u) - 1;
         if any(q < vec2i(0)) || any(q >= STEAM.xy) { continue; }
-        let one_ = dots[start.x + u32((a / 4) / STEAM.z * STEAM.y + q.y) * start.y + u32((a / 4) % STEAM.z * STEAM.x + q.x)];
-        let two = dots[start.x + u32((b / 4) / STEAM.z * STEAM.y + q.y) * start.y + u32((b / 4) % STEAM.z * STEAM.x + q.x)];
-        out += mix(unpack4x8unorm(one_)[a % 4], unpack4x8unorm(two)[b % 4], k) * w[n & 3].x * w[n >> 2u].y;
+        let at = u32(q.y) * start.y + u32(q.x);
+        let one_ = unpack4x8unorm(dots[here.x + at]);
+        let two = unpack4x8unorm(dots[here.y + at]);
+        out += mix(one_[a & 3], two[b & 3], k) * w[n & 3].x * w[n >> 2u].y;
     }
     // wisps rather than fog
     return out * min(out * 1.9, 1.25);
@@ -173,90 +177,112 @@ fn ramp(x: f32) -> f32 {
     return k * k * (3.0 - 2.0 * k);
 }
 
-fn wet(start: vec2u, f: i32, q: vec2i) -> vec4f {
-    let c = unpack4x8unorm(dots[start.x + u32(f / SPLASH.y * SPLASH.x + q.y) * start.y + u32(f % SPLASH.y * SPLASH.x + q.x)]);
+// Where a moment begins in the picture of all of them.
+fn moment(start: vec2u, f: i32) -> u32 {
+    return start.x + u32((f / SPLASH.y) * SPLASH.x) * start.y + u32((f % SPLASH.y) * SPLASH.x);
+}
+
+fn splash_place(o: vec2f) -> vec2f {
+    return vec2f(o.x / POOL_REACH + 1.0, 1.0 - o.y / POOL_REACH) * (0.5 * f32(SPLASH.x)) - 0.5;
+}
+
+fn wet(at: u32) -> vec4f {
+    let c = unpack4x8unorm(dots[at]);
     return vec4f(c.xy * 2.0 - 1.0, c.z * 2.0, 1.0) * c.w;
 }
 
-// Lean, height, presence.
-fn splash(head: u32, o: vec2f, t: f32) -> vec4f {
-    let f = pow(max(t / POOL_LONG, 0.0), 1.0 / SPLASH_EARLY) * f32(SPLASH.z - 1);
-    let a = min(i32(f), SPLASH.z - 1);
-    let k = f - f32(a);
-    let b = min(a + 1, SPLASH.z - 1);
-    let start = images[head + 1u].xy;
-    let p = vec2f(o.x / POOL_REACH + 1.0, 1.0 - o.y / POOL_REACH) * (0.5 * f32(SPLASH.x)) - 0.5;
-    let i = floor(p);
-    let w = smooth_weights(p - i);
-    var sum = vec4f(0.0);
-    for (var n = 0; n < 16; n++) {
-        let q = vec2i(i) + vec2i(n & 3, n >> 2u) - 1;
-        if any(q < vec2i(0)) || any(q >= SPLASH.xx) { continue; }
-        sum += mix(wet(start, a, q), wet(start, b, q), k) * w[n & 3].x * w[n >> 2u].y;
-    }
-    if sum.w <= 1e-3 { return vec4f(0.0); }
-    return vec4f(sum.xyz / sum.w, sum.w);
+// Whether there is any liquid, roughly.
+fn wet_at(start: vec2u, base: u32, o: vec2f) -> f32 {
+    let p = splash_place(o);
+    let i = vec2i(floor(p));
+    if any(i < vec2i(0)) || any(i >= SPLASH.xx - 1) { return 0.0; }
+    let f = p - floor(p);
+    let at = base + u32(i.y) * start.y + u32(i.x);
+    let a = vec2f(unpack4x8unorm(dots[at]).w, unpack4x8unorm(dots[at + start.y]).w);
+    let b = vec2f(unpack4x8unorm(dots[at + 1u]).w, unpack4x8unorm(dots[at + start.y + 1u]).w);
+    let c = mix(a, b, f.x);
+    return mix(c.x, c.y, f.y);
 }
 
-fn carried(head: u32, o: vec2f, l: f32) -> vec3f {
-    let c = picture(head, false, vec2f(o.x + 1.0, 1.0 - o.y) * 0.5, l);
-    return c.rgb / max(c.w, 0.02);
+// A place of a pool before its colour is known.
+struct Wave {
+    // where to look the picture up and at which of its sizes
+    from_: vec2f, level: f32,
+    lean: vec2f, nz: f32, fly: f32,
+    inside: f32, there: f32, dark: f32, under: f32,
 }
 
-fn pool(i: u32, place: vec2f, color: vec3f) -> vec4f {
+fn wave(i: u32, place: vec2f) -> Wave {
     let s = &sheets[i];
     let r = (*s).half_.x / POOL_REACH;
     let at = place / r;
     let d = length(at);
     let t = (*s).p;
     let pitch = max((*s).pitch.x, (*s).pitch.y) / r;
-    let inside = edge(1.0 - d, pitch);
-    let rough = select(ramp(t / 0.05) * ramp((POOL_LONG - t) / 0.6), 0.0, t < 0.0);
-    var lean = vec2f(0.0);
+    var w = Wave(at, (*s).level, vec2f(0.0), 1.0, 0.0, edge(1.0 - d, pitch), 1.0, 0.0, 1.0);
+    if t < 0.0 {
+        w.there = w.inside;
+        return w;
+    }
+    let rough = ramp(t / 0.05) * ramp((POOL_LONG - t) / 0.6);
+    let turn_ = (*s).seed * 2.4;
+    let own = mat2x2f(cos(turn_), -sin(turn_), sin(turn_), cos(turn_));
+    let f = pow(t / POOL_LONG, 1.0 / SPLASH_EARLY) * f32(SPLASH.z - 1);
+    let a = min(i32(f), SPLASH.z - 1);
+    let k = f - f32(a);
+    let start = images[(*s).tex + 1u].xy;
+    let one_ = moment(start, a);
+    let two = moment(start, min(a + 1, SPLASH.z - 1));
+    let p = splash_place(own * at);
+    let n0 = floor(p);
+    let g = smooth_weights(p - n0);
+    var sum = vec4f(0.0);
+    for (var n = 0; n < 16; n++) {
+        let q = vec2i(n0) + vec2i(n & 3, n >> 2u) - 1;
+        if any(q < vec2i(0)) || any(q >= SPLASH.xx) { continue; }
+        let to = u32(q.y) * start.y + u32(q.x);
+        sum += mix(wet(one_ + to), wet(two + to), k) * g[n & 3].x * g[n >> 2u].y;
+    }
     var high = 0.0;
-    var there = 0.0;
-    var dark = 0.0;
-    if t >= 0.0 {
-        let sn = sin((*s).seed * 2.4);
-        let cs = cos((*s).seed * 2.4);
-        let own = mat2x2f(cs, -sn, sn, cs);
-        let q = splash((*s).tex, own * at, t);
-        high = q.z;
-        lean = vec2f(q.x * cs - q.y * sn, q.y * cs + q.x * sn) * rough;
-        let gone = (1.0 - ramp((1.3 - t) / 0.55)) * clamp((d - 0.98) * 10.0, 0.0, 1.0);
-        let wide = clamp(pitch * f32(SPLASH.x) / (4.0 * POOL_REACH), 0.3, 1.0);
-        there = clamp((q.w - 0.42 - gone) / wide + 0.5, 0.0, 1.0);
-        if d > 0.9 {
-            dark = clamp((splash((*s).tex, own * (at + vec2f(-0.05, 0.09)), t).w - 0.2) / 0.6, 0.0, 1.0) * 0.36 * max(1.0 - 2.0 * gone, 0.0);
-        }
+    if sum.w > 1e-3 {
+        w.lean = (sum.xy / sum.w) * own * rough;
+        high = sum.z / sum.w;
     }
-    let all_ = max(inside, there);
-    if max(all_, dark) <= 0.0 { return vec4f(0.0); }
-    var c = color;
-    let nz = sqrt(max(1.0 - dot(lean, lean), 0.04));
-    let fly = clamp(max((high - 0.62) / 0.7, (d - 0.95) * 4.0), 0.0, 1.0) * rough;
-    if (*s).over != NO_PICTURE {
-        var p = at - lean * min(0.45 * high, 0.5);
-        let m = max(length(p), 1e-6);
-        let wall = 1.0 - 0.13 * rough;
-        if m > wall { p *= max(2.0 * wall - m, 0.0) / m; }
-        c = mix(carried((*s).over, p, (*s).level + fly), color, 0.75 * fly);
+    let gone = (1.0 - ramp((1.3 - t) / 0.55)) * clamp((d - 0.98) * 10.0, 0.0, 1.0);
+    let wide = clamp(pitch * f32(SPLASH.x) / (4.0 * POOL_REACH), 0.3, 1.0);
+    w.there = clamp((sum.w - 0.42 - gone) / wide + 0.5, 0.0, 1.0);
+    if d > 0.9 {
+        w.dark = clamp((wet_at(start, one_, own * (at + vec2f(-0.05, 0.09))) - 0.2) / 0.6, 0.0, 1.0) * 0.36 * max(1.0 - 2.0 * gone, 0.0);
     }
+    w.nz = sqrt(max(1.0 - dot(w.lean, w.lean), 0.04));
+    w.fly = clamp(max((high - 0.62) / 0.7, (d - 0.95) * 4.0), 0.0, 1.0) * rough;
+    // under a hole in the liquid is the bottom, blurred and in shadow
+    let seen = max(w.there, 1.0 - w.inside);
+    w.under = 1.0 - 0.25 * rough * (1.0 - seen);
+    var from_ = at - w.lean * min(0.45 * high, 0.5) * seen;
+    let m = max(length(from_), 1e-6);
+    let wall = 1.0 - 0.13 * rough * seen;
+    if m > wall { from_ *= max(2.0 * wall - m, 0.0) / m; }
+    w.from_ = from_;
+    w.level += mix(1.5 * rough, w.fly, seen);
+    return w;
+}
+
+// `c` is what the picture shows at `from_`.
+fn dress(i: u32, w: Wave, c_: vec3f, color: vec3f) -> vec4f {
+    let s = &sheets[i];
+    let all_ = max(w.inside, w.there);
+    var c = mix(c_, color, 0.75 * w.fly) * w.under;
     let x = normalize(vec2f((*s).to0.x, -(*s).to0.y));
     let y = normalize(vec2f((*s).to1.x, -(*s).to1.y));
-    let n = vec3f(x * lean.x + y * lean.y, nz);
+    let n = vec3f(x * w.lean.x + y * w.lean.y, w.nz);
     let lit = dot(n, vec3f(-0.501, 0.602, 0.622));
     let back = dot(n, vec3f(0.62, -0.18, 0.764));
-    let side = (1.0 - nz) * (1.0 - nz) * (1.0 - nz);
-    c *= 1.0 + 0.42 * (max(lit, 0.2) - 0.622) + 0.25 * fly * ramp((lit - 0.78) / 0.18) + 0.3 * side;
-    c += 0.75 * ramp((lit - 0.964) / 0.03) + 0.5 * ramp((back - 0.984) / 0.014) + 0.06 * side;
-    if inside > 0.0 && there < 1.0 && rough > 0.0 {
-        var b = color;
-        if (*s).over != NO_PICTURE { b = carried((*s).over, at, (*s).level + 1.5 * rough); }
-        c = mix(b * (1.0 - 0.25 * rough), c, there);
-    }
-    let solid = all_ * (1.0 - 0.4 * fly * (1.0 - inside) * clamp((nz - 0.55) / 0.4, 0.0, 1.0));
-    return vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), 1.0) * solid + vec4f(0.0, 0.0, 0.0, (1.0 - solid) * dark);
+    let side = (1.0 - w.nz) * (1.0 - w.nz) * (1.0 - w.nz);
+    c *= 1.0 + 0.42 * (max(lit, 0.2) - 0.622) + 0.25 * w.fly * ramp((lit - 0.78) / 0.18) + 0.3 * side;
+    c += max(w.there, 1.0 - w.inside) * (0.75 * ramp((lit - 0.964) / 0.03) + 0.5 * ramp((back - 0.984) / 0.014) + 0.06 * side);
+    let solid = all_ * (1.0 - 0.4 * w.fly * (1.0 - w.inside) * clamp((w.nz - 0.55) / 0.4, 0.0, 1.0));
+    return vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), 1.0) * solid + vec4f(0.0, 0.0, 0.0, (1.0 - solid) * w.dark);
 }
 
 // -------------------------------------------------------------- what a dot is
@@ -290,25 +316,17 @@ fn look(i: u32, x: f32, y: f32, far: f32) -> Film {
     let glow = (*s).glow;
     var solid = (*s).color.a;
     let cut_ = select(0.0, 1.0, far > depth);
-    switch (*s).kind {
+    let kind = (*s).kind;
+    // pictures are looked up in one place for all kinds: compilers copy the whole of it
+    // wherever it is called, and some of them take minutes over that
+    var o = vec2f((u / h.x + 1.0) * 0.5, (1.0 - v / h.y) * 0.5);
+    var head = (*s).tex;
+    var l = (*s).level;
+    var cover = cut_ * solid;
+    var w: Wave;
+    switch kind {
         case 0u: {
-            let dim = (*s).seed > 0.0;
-            var cover = cut_ * solid;
-            if !dim { cover *= edge(h.x - abs(u), (*s).pitch.x) * edge(h.y - abs(v), (*s).pitch.y); }
-            if cover <= 0.0 { return clear; }
-            let o = vec2f((u / h.x + 1.0) * 0.5, (1.0 - v / h.y) * 0.5);
-            var c = vec4f(0.0);
-            if dim { c = dimmed((*s).tex, o, (*s).level); } else { c = picture((*s).tex, false, o, (*s).level); }
-            let shine = (*s).shine;
-            if shine.z > 0.0 && c.w > 0.0 {
-                let w = max(shine.y, 1e-4);
-                let d = (u + v * 0.45) / h.x * 0.5 + 0.5 - shine.x;
-                let bright = (c.x * 0.3 + c.y * 0.6 + c.z * 0.1) / c.w;
-                let m = (band(d, w) + 0.5 * band(d + 2.4 * w, w * 0.4)) * clamp((bright - 0.2) / 0.45, 0.1, 1.0) * shine.z;
-                c += (vec4f(c.w) - c) * min(m, 1.0);
-            }
-            c = min(c * vec4f(color * p, 1.0), vec4f(c.w)) * cover;
-            return Film(c, glow);
+            if (*s).seed == 0.0 { cover *= edge(h.x - abs(u), (*s).pitch.x) * edge(h.y - abs(v), (*s).pitch.y); }
         }
         case 1u: {
             let r = min(p, min(h.x, h.y));
@@ -357,13 +375,29 @@ fn look(i: u32, x: f32, y: f32, far: f32) -> Film {
             return Film(vec4f(color * solid, 0.0), glow);
         }
         case 8u: {
-            return Film(pool(i, vec2f(u, v), color) * (solid * cut_), glow);
+            w = wave(i, vec2f(u, v));
+            if max(max(w.inside, w.there), w.dark) <= 0.0 { return clear; }
+            o = vec2f(w.from_.x + 1.0, 1.0 - w.from_.y) * 0.5;
+            head = (*s).over;
+            l = w.level;
         }
-        default: {
-            let c = picture((*s).tex, true, vec2f((u / h.x + 1.0) * 0.5, (1.0 - v / h.y) * 0.5), (*s).level);
-            return Film(vec4f(0.0, 0.0, 0.0, c.w * solid * cut_), 0.0);
-        }
+        default: {}
     }
+    if cover <= 0.0 { return clear; }
+    var c = vec4f(color, 1.0);
+    if kind == 0u && (*s).seed > 0.0 { c = dimmed(head, o, l); }
+    else if head != NO_PICTURE { c = picture(head, kind == 7u, o, l); }
+    if kind == 8u { return Film(dress(i, w, c.rgb / max(c.w, 0.02), color) * cover, glow); }
+    if kind == 7u { return Film(vec4f(0.0, 0.0, 0.0, c.w * cover), 0.0); }
+    let shine = (*s).shine;
+    if shine.z > 0.0 && c.w > 0.0 {
+        let w = max(shine.y, 1e-4);
+        let d = (u + v * 0.45) / h.x * 0.5 + 0.5 - shine.x;
+        let bright = (c.x * 0.3 + c.y * 0.6 + c.z * 0.1) / c.w;
+        let m = (band(d, w) + 0.5 * band(d + 2.4 * w, w * 0.4)) * clamp((bright - 0.2) / 0.45, 0.1, 1.0) * shine.z;
+        c += (vec4f(c.w) - c) * min(m, 1.0);
+    }
+    return Film(min(c * vec4f(color * p, 1.0), vec4f(c.w)) * cover, glow);
 }
 
 struct Out { @location(0) paint: vec4f, @location(1) light: vec4f }
@@ -384,15 +418,21 @@ fn film(c: Corner) -> Out {
 fn over(c: Corner) -> Out {
     let at = vec2i(c.at.xy);
     let solid = textureLoad(solid_depth, at, 0);
-    var f = look(c.i, c.at.x, c.at.y, solid.x);
     let body = textureLoad(solid_body, at, 0);
-    if body.w > 0.0 {
-        // `through` in sheet.rs
-        let far = look(c.i, c.at.x + solid.z, c.at.y + solid.w, solid.y);
-        let near = look(c.i, c.at.x + solid.z, c.at.y + solid.w, solid.x);
-        let b = far.c - near.c;
-        f.c += vec4f(b.rgb * body.w + body.rgb * b.w, b.w);
-        f.light = max(f.light, far.light * body.w);
+    // here; then, as `through` in sheet.rs, behind a clear thing without what is in front of it
+    var f = Film(vec4f(0.0), 0.0);
+    var b = vec4f(0.0);
+    let times = select(1, 3, body.w > 0.0);
+    for (var k = 0; k < times; k++) {
+        let aside = select(vec2f(0.0), solid.zw, k > 0);
+        let g = look(c.i, c.at.x + aside.x, c.at.y + aside.y, select(solid.x, solid.y, k == 1));
+        if k == 0 { f = g; }
+        else if k == 1 {
+            b = g.c;
+            f.light = max(f.light, g.light * body.w);
+        }
+        else { b -= g.c; }
     }
+    if body.w > 0.0 { f.c += vec4f(b.rgb * body.w + body.rgb * b.w, b.w); }
     return Out(f.c, vec4f(f.c.rgb * f.light, f.c.a));
 }
