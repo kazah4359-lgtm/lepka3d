@@ -353,10 +353,12 @@ impl Parser<'_> {
         let mut left = self.unary()?;
         while let Tok::P(op) = *self.peek() {
             let (power, right_power) = match op {
-                "==" | "!=" | "<" | ">" | "<=" | ">=" => (1, 2),
-                "+" | "-" => (3, 4),
-                "*" | "/" | "%" => (5, 6),
-                "^" => (9, 8),
+                "||" => (1, 2),
+                "&&" => (3, 4),
+                "==" | "!=" | "<" | ">" | "<=" | ">=" => (5, 6),
+                "+" | "-" => (7, 8),
+                "*" | "/" | "%" => (9, 10),
+                "^" => (13, 12),
                 _ => break,
             };
             if power < min {
@@ -375,7 +377,7 @@ impl Parser<'_> {
     fn unary(&mut self) -> Res<Expr> {
         let start = self.span();
         if self.eat("-") {
-            let e = self.binary(7)?;
+            let e = self.binary(11)?;
             let span = start.to(e.span());
             return Ok(Expr::Neg(Box::new(e), span));
         }

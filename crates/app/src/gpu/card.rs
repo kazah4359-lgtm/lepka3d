@@ -43,7 +43,7 @@ impl Card {
         Ok(Card {
             gpu: Gpu::new(&device, &queue),
             device,
-            name: info.name,
+            name: format!("{} ({:?})", info.name, info.backend),
             real: info.device_type != wgpu::DeviceType::Cpu,
             target: None,
             coming: VecDeque::new(),
@@ -126,6 +126,7 @@ mod tests {
             eprintln!("no graphics card and no software one: skipped");
             return;
         };
+        eprintln!("{name} on {}", card.name);
         let scene = Scene::parse(src).unwrap();
         // a picture with a soft round edge and two colours
         let rgba: Vec<u8> = (0..64 * 64)

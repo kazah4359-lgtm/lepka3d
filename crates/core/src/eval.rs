@@ -1051,6 +1051,8 @@ impl<'a> Eval<'a> {
                 "^" => a.powf(b),
                 "==" => f64::from(a == b),
                 "!=" => f64::from(a != b),
+                "&&" => f64::from(a != 0.0 && b != 0.0),
+                "||" => f64::from(a != 0.0 || b != 0.0),
                 "<" => f64::from(a < b),
                 ">" => f64::from(a > b),
                 "<=" => f64::from(a <= b),
@@ -1159,6 +1161,7 @@ fn simple(v: &Value) -> crate::functions::V {
         Value::Vec(v) => V::Vec(*v),
         Value::Color(c) => V::Color(*c),
         Value::List(l) => V::List(l.iter().map(simple).collect()),
+        Value::Str(s) => V::Str(s.clone()),
         _ => V::Other,
     }
 }
@@ -1170,6 +1173,7 @@ fn back<'a>(v: crate::functions::V) -> Value<'a> {
         V::Vec(v) => Value::Vec(v),
         V::Color(c) => Value::Color(c),
         V::List(l) => Value::List(Rc::new(l.into_iter().map(back).collect())),
+        V::Str(s) => Value::Str(s),
         V::Other => Value::Num(0.0),
     }
 }

@@ -8,6 +8,7 @@ pub enum V {
     Vec(DVec3),
     Color(Vec3),
     List(Vec<V>),
+    Str(String),
     Other,
 }
 
@@ -20,7 +21,7 @@ pub enum Fail {
 pub const NAMES: &[&str] = &[
     "sin", "cos", "tan", "asin", "acos", "atan2", "abs", "sign", "floor", "ceil", "int", "frac",
     "sqrt", "min", "max", "clamp", "mix", "smooth", "keys", "wave", "bounce", "noise", "rand",
-    "when", "len", "dist", "dot", "cross", "unit", "polar", "elbow", "curve", "ngon", "star", "hsv",
+    "when", "pick", "len", "dist", "dot", "cross", "unit", "polar", "elbow", "curve", "ngon", "star", "hsv",
     "exp", "fade", "pulse", "spring", "shiver", "throw",
 ];
 
@@ -92,6 +93,10 @@ pub fn call(name: &str, a: &[V]) -> Result<V, Fail> {
         "when" => match a {
             [Num(c), a, b] => Ok(if *c != 0.0 { a.clone() } else { b.clone() }),
             _ => bad("when(condition, yes, no)"),
+        },
+        "pick" => match a {
+            [List(l), Num(i)] if !l.is_empty() => Ok(l[(i.floor() as i64).rem_euclid(l.len() as i64) as usize].clone()),
+            _ => bad("pick([a, b, c], i): counted from 0, round and round"),
         },
         "len" => match a {
             [Vec(v)] => Ok(Num(v.length())),
