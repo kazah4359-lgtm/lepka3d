@@ -175,7 +175,7 @@ fn knobs_and_colours_are_written_back() {
 
 fn remarks(src: &str) -> Vec<String> {
     let s = Scene::parse(src).unwrap();
-    let r = look::report(&s.stmts, src, 0.0, &HashMap::new()).unwrap();
+    let r = look::report(&s, 0.0, &HashMap::new()).unwrap();
     r.notes.iter().map(|n| n.show("f", src)).collect()
 }
 

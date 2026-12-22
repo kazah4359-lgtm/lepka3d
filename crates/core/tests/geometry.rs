@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 
 fn world_at(src: &str, t: f64) -> World {
-    let run = || lepka_core::eval::eval(&lepka_core::parse::parse(src)?, t, &HashMap::new());
+    let run = || lepka_core::Scene::parse(src)?.at(t, &HashMap::new());
     run().unwrap_or_else(|d| panic!("{}", d.show("test", src)))
 }
 

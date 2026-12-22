@@ -5,7 +5,7 @@ use crate::ast::{Op, Stmt};
 use crate::diag::{Diag, Res, Span, line_col};
 use crate::field::{Body, Bounds, Field, Prim};
 use crate::render::{GROUND, NOTHING, Picture, SIDES, Stage, cells_for};
-use crate::tr;
+use crate::{Scene, tr};
 use crate::world::{Camera, What, World};
 use glam::Vec3;
 use rayon::prelude::*;
@@ -87,11 +87,11 @@ pub fn close_up(stage: &Stage, item: u32, aspect: f32) -> Camera {
 }
 
 /// Does anything change with time?
-pub fn moves(stmts: &[Stmt], knobs: &HashMap<String, f64>) -> Res<bool> {
-    let first = crate::eval::eval(stmts, 0.0, knobs)?;
+pub fn moves(scene: &Scene, knobs: &HashMap<String, f64>) -> Res<bool> {
+    let first = crate::eval::eval(scene, 0.0, knobs)?;
     let a = Field::new(&first);
     for k in [0.137, 0.41, 0.73] {
-        let w = crate::eval::eval(stmts, first.length * k, knobs)?;
+        let w = crate::eval::eval(scene, first.length * k, knobs)?;
         let b = Field::new(&w);
         let same = a.code == b.code
             && a.prims.iter().zip(&b.prims).all(|(x, y)| x.inv == y.inv && x.p == y.p)
@@ -130,12 +130,13 @@ fn extent(f: Field) -> Option<Bounds> {
     Some(Bounds { min: pick(fine.min, rough.min), max: pick(fine.max, rough.max) })
 }
 
-pub fn report(stmts: &[Stmt], src: &str, t: f64, knobs: &HashMap<String, f64>) -> Res<Report> {
-    let world = Arc::new(crate::eval::eval(stmts, t, knobs)?);
+pub fn report(scene: &Scene, t: f64, knobs: &HashMap<String, f64>) -> Res<Report> {
+    let src = &scene.src[..];
+    let world = Arc::new(crate::eval::eval(scene, t, knobs)?);
     let stage = Stage::new(world.clone(), 32);
     let mut facts = Vec::new();
     let mut notes = Vec::new();
-    let moving = moves(stmts, knobs)?;
+    let moving = moves(scene, knobs)?;
 
     if stage.body.field.code.is_empty() {
         facts.push(tr!("В сцене нет ни одной фигуры.", "There are no shapes in the scene."));
@@ -249,6 +250,7 @@ pub fn report(stmts: &[Stmt], src: &str, t: f64, knobs: &HashMap<String, f64>) -
         let Some(b) = own.bounds else { continue };
         let leaf = match &it.what {
             What::Prim(_) => true,
+            What::Flat(_) => continue,
             What::Group(k) => k.iter().all(|k| world.items[*k as usize].inner || is_half(&world, *k)),
         };
         let small = b.size().max_element() < stage.size / 100.0;
@@ -292,7 +294,7 @@ pub fn report(stmts: &[Stmt], src: &str, t: f64, knobs: &HashMap<String, f64>) -
         let p = stage.draft(&cam, 160, 90, 1);
         let share = p.ids.iter().filter(|&&i| i != NOTHING && i != GROUND).count() as f32 / p.ids.len() as f32;
         if share < 0.01
-            && let Some(span) = setting(stmts, "camera")
+            && let Some(span) = setting(&scene.stmts, "camera")
         {
             tell(
                 &mut notes,
@@ -304,7 +306,7 @@ pub fn report(stmts: &[Stmt], src: &str, t: f64, knobs: &HashMap<String, f64>) -
     }
 
     if moving {
-        seam(stmts, knobs, &world, &mut notes, &mut tell)?;
+        seam(scene, knobs, &world, &mut notes, &mut tell)?;
     }
     notes.sort_by_key(|n| n.span.start);
     Ok(Report { facts, notes })
@@ -373,7 +375,7 @@ fn in_vain(w: &World, i: u32, own: Field, notes: &mut Vec<Diag>, tell: Tell) {
     let around = match it.parent {
         Some(p) => match &w.items[p as usize].what {
             What::Group(k) => k,
-            What::Prim(_) => return,
+            What::Prim(_) | What::Flat(_) => return,
         },
         None => &w.roots,
     };
@@ -473,10 +475,10 @@ fn loose(w: &World, stage: &Stage, i: u32, own: Field, notes: &mut Vec<Diag>, te
 }
 
 /// Does the last frame lead into the first?
-fn seam(stmts: &[Stmt], knobs: &HashMap<String, f64>, w: &World, notes: &mut Vec<Diag>, tell: Tell) -> Res<()> {
+fn seam(scene: &Scene, knobs: &HashMap<String, f64>, w: &World, notes: &mut Vec<Diag>, tell: Tell) -> Res<()> {
     let len = w.length;
-    let a = crate::eval::eval(stmts, 0.0, knobs)?;
-    let b = crate::eval::eval(stmts, len, knobs)?;
+    let a = crate::eval::eval(scene, 0.0, knobs)?;
+    let b = crate::eval::eval(scene, len, knobs)?;
     let (fa, fb) = (Field::new(&a), Field::new(&b));
     let help = tr!(
         "ролик повторяется каждые {} с: при loop = 0 и loop = 1 должно получаться одно и то же, то есть целое число кругов",
@@ -527,11 +529,11 @@ fn seam(stmts: &[Stmt], knobs: &HashMap<String, f64>, w: &World, notes: &mut Vec
 
 /// The sheet: the scene's own view, five sides, and a strip of moments when it
 /// moves. With `only`, the sides show that item alone, without the things around it.
-pub fn sheet(stmts: &[Stmt], t: f64, knobs: &HashMap<String, f64>, only: Option<u32>) -> Res<Picture> {
-    let world = Arc::new(crate::eval::eval(stmts, t, knobs)?);
+pub fn sheet(scene: &Scene, t: f64, knobs: &HashMap<String, f64>, only: Option<u32>) -> Res<Picture> {
+    let world = Arc::new(crate::eval::eval(scene, t, knobs)?);
     let stage = Stage::new(world.clone(), cells_for(&world, false));
     let part = only.map(|i| Stage::with(world.clone(), Field::of(&world, &[i], None), 64));
-    let moving = moves(stmts, knobs)?;
+    let moving = moves(scene, knobs)?;
     const W: u32 = 480;
     const H: u32 = 360;
     const G: u32 = 4;
@@ -556,7 +558,7 @@ pub fn sheet(stmts: &[Stmt], t: f64, knobs: &HashMap<String, f64>, only: Option<
             .into_par_iter()
             .map(|k| {
                 let at = world.length * k as f64 / 6.0;
-                let w = crate::eval::eval(stmts, at, knobs)?;
+                let w = crate::eval::eval(scene, at, knobs)?;
                 let cells = cells_for(&w, true);
                 let st = Stage::new(w, cells);
                 // one camera for all, or the motion could not be judged

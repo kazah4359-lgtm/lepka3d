@@ -4,7 +4,8 @@
 //! shader). `fine` follows light around the scene: soft shadows, colour bouncing
 //! from one thing to another, real reflections.
 
-use crate::field::{Body, Bounds, Field};
+use crate::field::{Body, Bounds, Field, Grid};
+use crate::film;
 use crate::world::{Camera, Mat, World, linear_to_srgb};
 use glam::{Vec2, Vec3};
 use rayon::prelude::*;
@@ -49,12 +50,21 @@ pub const SIDES: [(&str, Vec3); 6] = [
     ("corner", Vec3::new(0.75, 0.45, 1.0)),
 ];
 
+#[derive(Clone, Copy)]
 struct Dot {
     p: Vec3,
     n: Vec3,
     mat: Mat,
     id: u32,
     t: f32,
+}
+
+/// What reaches a point: how open it is, and how much of each light it sees,
+/// the sun first. Below zero: not asked, that light is behind the surface.
+#[derive(Clone, Copy)]
+struct Seen {
+    open: f32,
+    lights: [f32; 9],
 }
 
 impl Stage {
@@ -65,9 +75,32 @@ impl Stage {
     }
 
     pub fn with(world: Arc<World>, field: Field, grid: u32) -> Stage {
-        let bounds = field.bounds.unwrap_or(Bounds { min: Vec3::ZERO, max: Vec3::ONE });
+        Self::of(world, Body::new(field, grid))
+    }
+
+    fn of(world: Arc<World>, body: Body) -> Stage {
+        let bounds = body.field.bounds.unwrap_or(Bounds { min: Vec3::ZERO, max: Vec3::ONE });
         let size = bounds.size().max_element().max(1e-3);
-        Stage { world, body: Body::new(field, grid), bounds, size }
+        Stage { world, body, bounds, size }
+    }
+
+    /// The moments of one frame. Things move little between them, so they share
+    /// one grid, made to hold for all.
+    pub fn moments(worlds: Vec<World>, grid: u32) -> Vec<Stage> {
+        let mut fields: Vec<Field> = worlds.iter().map(Field::new).collect();
+        let (first, rest) = fields.split_first_mut().expect("a frame has a moment");
+        if rest.is_empty() || !first.sweep(rest) {
+            return worlds.into_iter().zip(fields).map(|(w, f)| Self::with(w.into(), f, grid)).collect();
+        }
+        let grid = Arc::new(Grid::new(first, grid));
+        let bounds = first.bounds;
+        let mut out: Vec<Stage> = Vec::with_capacity(worlds.len());
+        for (w, f) in worlds.into_iter().zip(fields) {
+            let mut field = f;
+            field.bounds = bounds;
+            out.push(Self::of(w.into(), Body { field, grid: grid.clone() }));
+        }
+        out
     }
 
     /// The scene's own camera, or one that fits everything in.
@@ -105,7 +138,7 @@ impl Stage {
     fn hit(&self, o: Vec3, d: Vec3, t0: f32, cone: f32) -> Option<Dot> {
         let ground = self.world.ground.and_then(|g| {
             let t = (g.y - o.y) / d.y;
-            (t > t0 && t.is_finite()).then_some((t, g))
+            (t > 0.0 && t.is_finite()).then_some((t, g))
         });
         let far = ground.map_or(f32::MAX, |g| g.0);
         if self.body.field.code.is_empty() {
@@ -181,11 +214,41 @@ impl Stage {
         ground / (1.0 + 1.5 * shut / reach)
     }
 
-    fn quick(&self, d: Vec3, dot: &Dot) -> Vec3 {
+    /// The light number `k` at a point: towards it, how strong, how large it looks, how far.
+    fn light(&self, k: usize, p: Vec3) -> (Vec3, Vec3, f32, f32) {
+        if k == 0 {
+            let sun = &self.world.sun;
+            return (sun.dir, sun.light, sun.soft, f32::MAX);
+        }
+        let lamp = &self.world.lamps[k - 1];
+        let to = lamp.at - p;
+        let dist = to.length().max(1e-4);
+        (to / dist, lamp.light / (dist * dist).max(lamp.radius * lamp.radius), lamp.radius / dist, dist)
+    }
+
+    /// The dear part of lighting a point: rays to every light and around it.
+    fn seen(&self, dot: &Dot) -> Seen {
+        let mut out = Seen { open: self.open(dot.p, dot.n), lights: [-1.0; 9] };
+        for k in 0..=self.world.lamps.len() {
+            out.lights[k] = self.reach(k, dot);
+        }
+        out
+    }
+
+    /// How much of light `k` reaches a point; below zero when it is behind the surface.
+    fn reach(&self, k: usize, dot: &Dot) -> f32 {
+        let (l, light, soft, far) = self.light(k, dot.p);
+        if dot.n.dot(l) > 0.0 && light.max_element() > 0.0 {
+            self.shadow(dot.p + dot.n * self.body.grid.cell * 0.05, l, soft, far)
+        } else {
+            -1.0
+        }
+    }
+
+    fn quick(&self, d: Vec3, dot: &Dot, seen: &Seen) -> Vec3 {
         let Dot { p, n, mat, .. } = dot;
         let v = -d;
-        let o = *p + *n * self.body.grid.cell * 0.05;
-        let open = self.open(*p, *n);
+        let open = seen.open;
         let nv = n.dot(v).max(0.0);
         let f0 = Vec3::splat(0.04).lerp(mat.color, mat.metal);
         let diffuse = mat.color * (1.0 - mat.metal);
@@ -200,61 +263,160 @@ impl Stage {
         let mirror = if r.y >= 0.0 { self.sky(r) } else { floor.lerp(self.sky(r), (1.0 + r.y * 4.0).max(0.0)) };
         let mirror = mirror.lerp(around / FILL, mat.rough);
         out += f * mirror * FILL * open;
-        let mut add = |l: Vec3, light: Vec3, soft: f32, far: f32| {
+        for (k, s) in seen.lights.iter().enumerate().filter(|(_, s)| **s > 0.0) {
+            let (l, light, ..) = self.light(k, *p);
             let nl = n.dot(l);
-            if nl > 0.0 && light.max_element() > 0.0 {
-                let s = self.shadow(o, l, soft, far);
-                if s > 0.0 {
-                    out += (diffuse + gloss(*n, v, l, mat.rough, f0)) * light * nl * s;
-                }
+            if nl > 0.0 {
+                out += (diffuse + gloss(*n, v, l, mat.rough, f0)) * light * nl * *s;
             }
-        };
-        let sun = &self.world.sun;
-        add(sun.dir, sun.light, sun.soft, f32::MAX);
-        for lamp in &self.world.lamps {
-            let to = lamp.at - *p;
-            let dist = to.length().max(1e-4);
-            add(to / dist, lamp.light / (dist * dist).max(lamp.radius * lamp.radius), lamp.radius / dist, dist);
         }
         out + mat.color * mat.glow
     }
 
-    /// The quick picture. `aa` x `aa` rays for each dot.
-    pub fn draft(&self, cam: &Camera, w: u32, h: u32, aa: u32) -> Picture {
-        let lens = Lens::new(cam, w, h);
-        let dots: Vec<([u8; 3], u32)> = (0..w * h)
-            .into_par_iter()
-            .with_min_len(256)
-            .map(|i| {
-                let (x, y) = (i % w, i / w);
-                let mut sum = Vec3::ZERO;
-                let mut id = NOTHING;
-                for s in 0..aa * aa {
-                    let off = Vec2::new((s % aa) as f32 + 0.5, (s / aa) as f32 + 0.5) / aa as f32;
-                    let d = lens.ray(x as f32 + off.x, y as f32 + off.y);
-                    let c = match self.hit(cam.from, d, 0.0, lens.cone) {
-                        None => self.sky(d),
-                        Some(dot) => {
-                            if s == 0 {
-                                id = dot.id;
-                            }
-                            let haze = self.haze(&dot);
-                            let c = if haze < 1.0 { self.quick(d, &dot) } else { Vec3::ZERO };
-                            c.lerp(self.sky(Vec3::new(d.x, 0.0, d.z).normalize()), haze)
-                        }
-                    };
-                    sum += tone(c);
+    pub fn lens(&self, cam: &Camera, w: u32, h: u32) -> Lens {
+        Lens::new(cam, w, h)
+    }
+
+    /// What the ray through a point of the picture finds: solid shapes, ground or sky.
+    pub fn solid(&self, lens: &Lens, cam: &Camera, x: f32, y: f32) -> film::Dot {
+        let d = lens.ray(x, y);
+        self.colour(lens, d, self.hit(cam.from, d, 0.0, lens.cone), None)
+    }
+
+    fn colour(&self, lens: &Lens, d: Vec3, hit: Option<Dot>, seen: Option<&Seen>) -> film::Dot {
+        match hit {
+            None => film::Dot { paint: film::encode(tone(self.sky(d))), depth: film::DEEP, light: Vec3::ZERO, id: NOTHING },
+            Some(dot) => {
+                let haze = self.haze(&dot);
+                let c = match seen {
+                    _ if haze >= 1.0 => Vec3::ZERO,
+                    Some(s) => self.quick(d, &dot, s),
+                    None => self.quick(d, &dot, &self.seen(&dot)),
+                };
+                let c = c.lerp(self.sky(Vec3::new(d.x, 0.0, d.z).normalize()), haze);
+                film::Dot {
+                    paint: film::encode(tone(c)),
+                    depth: dot.t * d.dot(lens.f),
+                    light: dot.mat.color * dot.mat.glow * (1.0 - haze),
+                    id: dot.id,
                 }
-                (bytes(sum / (aa * aa) as f32), id)
+            }
+        }
+    }
+
+    /// The whole picture, one ray a dot. Shadows change slowly from dot to dot:
+    /// they are found for every other one, and in between only where those differ.
+    pub fn solids(&self, cam: &Camera, w: u32, h: u32) -> Vec<film::Dot> {
+        let lens = Lens::new(cam, w, h);
+        let ray = |i: usize| lens.ray((i as u32 % w) as f32 + 0.5, (i as u32 / w) as f32 + 0.5);
+        if self.body.field.code.is_empty() && self.world.ground.is_none() {
+            return (0..(w * h) as usize).into_par_iter().with_min_len(4096).map(|i| self.colour(&lens, ray(i), None, None)).collect();
+        }
+        // rays of a small square go through the empty space in front of the scene together
+        const S: u32 = 8;
+        let sw = w.div_ceil(S);
+        let clear: Vec<f32> = (0..sw * h.div_ceil(S))
+            .into_par_iter()
+            .with_min_len(16)
+            .map(|i| {
+                let d = lens.ray((i % sw * S + S / 2) as f32, (i / sw * S + S / 2) as f32);
+                self.body.clear(cam.from, d, lens.cone * S as f32 * 0.75)
             })
             .collect();
-        Picture { w, h, rgb: dots.iter().map(|d| d.0).collect(), ids: dots.iter().map(|d| d.1).collect() }
+        let hits: Vec<Option<Dot>> = (0..(w * h) as usize)
+            .into_par_iter()
+            .with_min_len(256)
+            .map(|i| self.hit(cam.from, ray(i), clear[(i as u32 / w / S * sw + i as u32 % w / S) as usize], lens.cone))
+            .collect();
+        // columns and rows with even numbers, and the last ones
+        let (cw, ch) = (w / 2 + 1, h / 2 + 1);
+        let place = |cx: u32, cy: u32| ((cy * 2).min(h - 1) * w + (cx * 2).min(w - 1)) as usize;
+        let far = |dot: &Dot| self.haze(dot) >= 1.0;
+        let coarse: Vec<Option<Seen>> = (0..cw * ch)
+            .into_par_iter()
+            .with_min_len(64)
+            .map(|i| hits[place(i % cw, i / cw)].as_ref().filter(|d| !far(d)).map(|d| self.seen(d)))
+            .collect();
+        let near = |a: &Dot, b: &Dot| a.id == b.id && a.n.dot(b.n) > 0.95 && (a.t - b.t).abs() < a.t * lens.cone * 8.0;
+        (0..(w * h) as usize)
+            .into_par_iter()
+            .with_min_len(128)
+            .map(|i| {
+                let (x, y) = (i as u32 % w, i as u32 / w);
+                let Some(dot) = &hits[i] else { return self.colour(&lens, ray(i), None, None) };
+                if far(dot) {
+                    return self.colour(&lens, ray(i), Some(*dot), Some(&Seen { open: 1.0, lights: [0.0; 9] }));
+                }
+                let (cx, cy) = (x / 2, y / 2);
+                let (ox, oy) = (x % 2, y % 2);
+                let mut seen: Option<Seen> = None;
+                if ox + oy == 0 {
+                    seen = coarse[(cy * cw + cx) as usize];
+                } else {
+                    let mut mean = Seen { open: 0.0, lights: [0.0; 9] };
+                    let (mut lo, mut hi) = ([f32::MAX; 10], [f32::MIN; 10]);
+                    let mut fits = true;
+                    let n = (1 + ox) * (1 + oy);
+                    for k in 0..n {
+                        let (a, b) = if ox == 0 { (0, k) } else { (k % 2, k / 2) };
+                        let (Some(q), Some(s)) = (&hits[place(cx + a, cy + b)], &coarse[((cy + b) * cw + cx + a) as usize]) else {
+                            fits = false;
+                            break;
+                        };
+                        fits &= near(dot, q);
+                        mean.open += s.open / n as f32;
+                        (lo[9], hi[9]) = (lo[9].min(s.open), hi[9].max(s.open));
+                        for l in 0..9 {
+                            mean.lights[l] += s.lights[l] / n as f32;
+                            (lo[l], hi[l]) = (lo[l].min(s.lights[l]), hi[l].max(s.lights[l]));
+                        }
+                    }
+                    if fits {
+                        // ask again only for what differs around this dot
+                        for l in 0..=self.world.lamps.len() {
+                            if hi[l] - lo[l] >= 0.05 {
+                                mean.lights[l] = self.reach(l, dot);
+                            }
+                        }
+                        if hi[9] - lo[9] >= 0.05 {
+                            mean.open = self.open(dot.p, dot.n);
+                        }
+                        seen = Some(mean);
+                    }
+                }
+                self.colour(&lens, ray(i), Some(*dot), seen.as_ref())
+            })
+            .collect()
+    }
+
+    /// Only what is hit: the item, the point and the way to it.
+    pub fn touch(&self, cam: &Camera, lens: &Lens, x: f32, y: f32) -> Option<(u32, Vec3, f32)> {
+        let d = lens.ray(x, y);
+        let ground = self.world.ground.and_then(|g| {
+            let t = (g.y - cam.from.y) / d.y;
+            (t > 0.0 && t.is_finite()).then_some(t)
+        });
+        if !self.body.field.code.is_empty()
+            && let Some(h) = self.body.trace(cam.from, d, 0.0, ground.unwrap_or(f32::MAX), lens.cone)
+        {
+            return Some((self.body.surf(h.p).item, h.p, h.t * d.dot(lens.f)));
+        }
+        ground.map(|t| (GROUND, cam.from + d * t, t * d.dot(lens.f)))
+    }
+
+    /// The quick picture. `aa` x `aa` rays for each dot.
+    pub fn draft(&self, cam: &Camera, w: u32, h: u32, aa: u32) -> Picture {
+        film::frame(&[film::Moment { stage: self, cam: *cam }], w, h, aa * aa, 0)
     }
 
     // ----------------------------------------------------------- fine picture
 
     /// Follow light around: `rays` paths for each dot, then clean up the grain.
     pub fn fine(&self, cam: &Camera, w: u32, h: u32, rays: u32, seed: u32) -> Picture {
+        film::fine(&[film::Moment { stage: self, cam: *cam }], w, h, rays, seed)
+    }
+
+    pub fn fine_dots(&self, cam: &Camera, w: u32, h: u32, rays: u32, seed: u32) -> Vec<film::Dot> {
         let lens = Lens::new(cam, w, h);
         #[derive(Clone, Copy)]
         struct Sample {
@@ -264,6 +426,8 @@ impl Stage {
             t: f32,
             id: u32,
             direct: Vec3,
+            /// What shines by itself, for the halo.
+            glow: Vec3,
         }
         let mut buf: Vec<Sample> = (0..w * h)
             .into_par_iter()
@@ -272,7 +436,7 @@ impl Stage {
                 let (x, y) = (i % w, i / w);
                 let mut rng = Rng::new(i ^ seed.wrapping_mul(0x9E37_79B9));
                 let shift = Vec2::new(rng.next(), rng.next());
-                let mut s = Sample { light: Vec3::ZERO, color: Vec3::ZERO, n: Vec3::ZERO, t: 0.0, id: NOTHING, direct: Vec3::ZERO };
+                let mut s = Sample { light: Vec3::ZERO, color: Vec3::ZERO, n: Vec3::ZERO, t: 0.0, id: NOTHING, direct: Vec3::ZERO, glow: Vec3::ZERO };
                 for k in 0..rays {
                     // evenly spread offsets inside the dot
                     let off = Vec2::new(
@@ -290,7 +454,9 @@ impl Stage {
                     if k == 0 {
                         s.id = dot.id;
                     }
-                    s.direct += self.sky(Vec3::new(d.x, 0.0, d.z).normalize()) * haze + dot.mat.color * dot.mat.glow * (1.0 - haze);
+                    let glow = dot.mat.color * dot.mat.glow * (1.0 - haze);
+                    s.direct += self.sky(Vec3::new(d.x, 0.0, d.z).normalize()) * haze + glow;
+                    s.glow += glow;
                     s.n += dot.n;
                     s.t += dot.t;
                     s.color += dot.mat.color;
@@ -301,7 +467,7 @@ impl Stage {
                     }
                 }
                 let k = 1.0 / rays as f32;
-                Sample { light: s.light * k, color: s.color * k, n: s.n.normalize_or_zero(), t: s.t * k, id: s.id, direct: s.direct * k }
+                Sample { light: s.light * k, color: s.color * k, n: s.n.normalize_or_zero(), t: s.t * k, id: s.id, direct: s.direct * k, glow: s.glow * k }
             })
             .collect();
 
@@ -353,8 +519,15 @@ impl Stage {
                 b.light = l;
             }
         }
-        let rgb = buf.par_iter().map(|s| bytes(tone(s.light * (s.color + 0.02) + s.direct))).collect();
-        Picture { w, h, rgb, ids: buf.iter().map(|s| s.id).collect() }
+        buf.par_iter()
+            .enumerate()
+            .map(|(i, s)| film::Dot {
+                paint: film::encode(tone(s.light * (s.color + 0.02) + s.direct)),
+                depth: if s.id == NOTHING { film::DEEP } else { s.t * lens.ray((i as u32 % w) as f32 + 0.5, (i as u32 / w) as f32 + 0.5).dot(lens.f) },
+                light: s.glow,
+                id: s.id,
+            })
+            .collect()
     }
 
     /// Light that a surface sends towards the camera, its own glow left out.
@@ -451,7 +624,11 @@ impl Stage {
 /// How finely to cut space for a scene. A crowded one is worth more cells: the
 /// programs in them get short. A `live` picture must also build them every frame.
 pub fn cells_for(w: &World, live: bool) -> u32 {
-    let crowded = w.items.iter().filter(|i| matches!(i.what, crate::world::What::Prim(_))).count() > 60;
+    let solid = w.items.iter().filter(|i| matches!(i.what, crate::world::What::Prim(_))).count();
+    if solid == 0 {
+        return 8;
+    }
+    let crowded = solid > 60;
     match (live, crowded) {
         (true, false) => 32,
         (true, true) | (false, false) => 64,
@@ -462,7 +639,7 @@ pub fn cells_for(w: &World, live: bool) -> u32 {
 pub struct Lens {
     r: Vec3,
     u: Vec3,
-    f: Vec3,
+    pub f: Vec3,
     /// Size of one dot at distance 1.
     pub cone: f32,
     w: f32,
@@ -473,6 +650,12 @@ impl Lens {
     pub fn new(cam: &Camera, w: u32, h: u32) -> Lens {
         let (r, u, f, k) = cam.basis();
         Lens { r, u, f, cone: 2.0 * k / w as f32, w: w as f32, h: h as f32 }
+    }
+    /// Where a point of the world is in the picture.
+    pub fn find(&self, cam: &Camera, p: Vec3) -> Option<Vec2> {
+        let v = p - cam.from;
+        let z = v.dot(self.f);
+        (z > 0.0).then(|| Vec2::new(v.dot(self.r) / z / self.cone + self.w * 0.5, self.h * 0.5 - v.dot(self.u) / z / self.cone))
     }
     pub fn ray(&self, x: f32, y: f32) -> Vec3 {
         (self.f + self.r * (x - self.w * 0.5) * self.cone - self.u * (y - self.h * 0.5) * self.cone).normalize()
@@ -536,7 +719,7 @@ impl Rng {
     }
 }
 
-fn luma(c: Vec3) -> f32 {
+pub fn luma(c: Vec3) -> f32 {
     c.dot(Vec3::new(0.2126, 0.7152, 0.0722))
 }
 

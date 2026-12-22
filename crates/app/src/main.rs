@@ -56,6 +56,7 @@ fn help() -> String {
   --from front     вид: front, right, back, left, top, corner или x,y,z
   --focus голова   показать крупно одну часть (для look: стороны только её)
   --set рост=1.2   повернуть ручку
+  --sharp          ролик без размытия того, что движется
   --detail 256     для сетки: сколько шагов по самой длинной стороне
   --mm 10          для .stl: сколько миллиметров в единице
 ",
@@ -77,6 +78,7 @@ fn help() -> String {
   --from front     view: front, right, back, left, top, corner or x,y,z
   --focus head     show one part up close (with look: the sides of it alone)
   --set height=1.2 turn a knob
+  --sharp          a clip without motion blur
   --detail 256     for a mesh: steps along the longest side
   --mm 10          for .stl: millimetres in one unit
 "
@@ -96,16 +98,22 @@ pub struct Opts {
     pub detail: u32,
     pub mm: f32,
     pub fps: Option<f64>,
+    /// Blur what moves, in clips.
+    pub blur: bool,
 }
 
 fn options(args: &[String]) -> Result<Opts, String> {
-    let mut o = Opts { detail: 256, mm: 10.0, ..Default::default() };
+    let mut o = Opts { detail: 256, mm: 10.0, blur: true, ..Default::default() };
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
         i += 1;
         if !a.starts_with('-') || a == "-" {
             o.files.push(a.into());
+            continue;
+        }
+        if a == "--sharp" {
+            o.blur = false;
             continue;
         }
         if a == "--fine" {
@@ -161,7 +169,7 @@ pub struct Opened {
 impl Opened {
     fn read(path: &Path) -> Result<Opened, String> {
         let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let scene = Scene::parse(&src).map_err(|d| d.show(&path.display().to_string(), &src))?;
+        let scene = Scene::parse_in(&src, Scene::shelf_in(path.parent().unwrap_or(Path::new("")))).map_err(|d| d.show(&path.display().to_string(), &src))?;
         Ok(Opened { path: path.into(), scene })
     }
     pub fn told(&self, d: &Diag) -> String {
@@ -257,7 +265,7 @@ fn new(o: &Opts) -> Done {
 
 fn check(o: &Opts, pictures: bool) -> Done {
     let s = open(o)?;
-    let r = look::report(&s.scene.stmts, &s.scene.src, o.time, &o.knobs).map_err(|d| s.told(&d))?;
+    let r = look::report(&s.scene, o.time, &o.knobs).map_err(|d| s.told(&d))?;
     say(&r.text(&s.path.display().to_string(), &s.scene.src));
     // a mistake may wait in the middle of the clip
     let len = s.at(0.0, &o.knobs)?.length;
@@ -267,7 +275,7 @@ fn check(o: &Opts, pictures: bool) -> Done {
     }
     if pictures {
         let only = if o.focus.is_some() { focus(&s, &Stage::new(s.at(o.time, &o.knobs)?, 32), o)? } else { None };
-        let p = look::sheet(&s.scene.stmts, o.time, &o.knobs, only).map_err(|d| s.told(&d))?;
+        let p = look::sheet(&s.scene, o.time, &o.knobs, only).map_err(|d| s.told(&d))?;
         save(&out_path(&s, o, "look.png"), &p.png())?;
     }
     Ok(())
@@ -305,7 +313,7 @@ fn shot(o: &Opts) -> Done {
     let world = s.at(o.time, &o.knobs)?;
     let cells = cells_for(&world, false);
     let stage = Stage::new(world, cells);
-    let size = o.size.unwrap_or((1280, 720));
+    let size = movie::size_of(o, &stage.world, (1280, 720));
     let cam = camera(&s, &stage, o, size.0 as f32 / size.1 as f32)?;
     save(&out_path(&s, o, "png"), &draw(&stage, &cam, size, o.fine, 1).png())
 }

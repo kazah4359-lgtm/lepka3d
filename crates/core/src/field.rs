@@ -16,6 +16,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Vec3, Vec4};
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// World to own space: three rows of a 3x4 matrix.
 type Inv = [[f32; 4]; 3];
@@ -160,6 +161,16 @@ pub struct Field {
     pub bounds: Option<Bounds>,
     /// The scene is nested deeper than the program's stack: the item to blame.
     pub too_deep: Option<u32>,
+    slack: Option<Slack>,
+}
+
+/// How much the values in a program change over the moments of a frame.
+#[derive(Clone, Debug)]
+struct Slack {
+    prims: Vec<f32>,
+    /// The widest seam and how much its width changes.
+    joins: Vec<[f32; 2]>,
+    posts: Vec<f32>,
 }
 
 struct Build<'w> {
@@ -198,6 +209,80 @@ impl Field {
             b.f.bounds = Some(bounds.grow(bulge));
         }
         b.f
+    }
+
+    /// Allow for motion: a grid made from this field afterwards holds for `others`
+    /// too, which are the same scene at other moments. False when they differ in
+    /// more than places and sizes; then each needs its own grid.
+    pub fn sweep(&mut self, others: &[Field]) -> bool {
+        let alike = |o: &Field| {
+            o.code == self.code
+                && o.outline == self.outline
+                && o.prims.iter().zip(&self.prims).all(|(a, b)| a.kind == b.kind)
+                && o.joins.iter().zip(&self.joins).all(|(a, b)| a.op == b.op)
+                && bytemuck::cast_slice::<_, u8>(&o.warps) == bytemuck::cast_slice::<_, u8>(&self.warps)
+        };
+        if !others.iter().all(alike) {
+            return false;
+        }
+        let mut s = Slack {
+            prims: vec![0.0; self.prims.len()],
+            joins: self.joins.iter().map(|j| [j.k, 0.0]).collect(),
+            posts: vec![0.0; self.posts.len()],
+        };
+        for o in others {
+            for ((a, b), s) in self.prims.iter().zip(&o.prims).zip(&mut s.prims) {
+                if a.inv != b.inv || a.p != b.p {
+                    let (a, b) = (self.corners(a), o.corners(b));
+                    // a surface moves no farther than the box around it
+                    *s = a.iter().zip(&b).map(|(a, b)| a.distance(*b)).fold(*s, f32::max);
+                }
+            }
+            for ((a, b), s) in self.joins.iter().zip(&o.joins).zip(&mut s.joins) {
+                *s = [s[0].max(b.k), s[1].max((a.k - b.k).abs())];
+            }
+            for ((a, b), s) in self.posts.iter().zip(&o.posts).zip(&mut s.posts) {
+                let most = if a.kind == BUMP { 3.0 * a.a.abs().max(b.a.abs()) } else { (a.a - b.a).abs() };
+                if a.inv != b.inv || a.a != b.a || a.freq != b.freq {
+                    *s = s.max(most);
+                }
+            }
+            if let (Some(a), Some(b)) = (self.bounds, o.bounds) {
+                self.bounds = Some(a.join(b));
+            }
+        }
+        for v in &mut s.prims {
+            *v *= 1.05;
+        }
+        self.slack = Some(s);
+        true
+    }
+
+    /// The box around a primitive, in the space it is measured in.
+    fn corners(&self, q: &Prim) -> [Vec3; 8] {
+        let kind = [
+            PrimKind::Ball,
+            PrimKind::Egg,
+            PrimKind::Box,
+            PrimKind::Tube,
+            PrimKind::Cone,
+            PrimKind::Ring,
+            PrimKind::Limb,
+            PrimKind::Slab,
+            PrimKind::Lathe,
+        ][q.kind as usize];
+        let outline = &self.outline[q.outline[0] as usize..(q.outline[0] + q.outline[1]) as usize];
+        let b = prim_bounds(kind, q.p, outline, &Affine3A::IDENTITY);
+        let r = q.inv.map(Vec4::from);
+        let m = Affine3A::from_mat3_translation(
+            glam::Mat3::from_cols(r[0].truncate(), r[1].truncate(), r[2].truncate()).transpose(),
+            Vec3::new(r[0].w, r[1].w, r[2].w),
+        )
+        .inverse();
+        std::array::from_fn(|i| {
+            let pick = |k: usize, lo: f32, hi: f32| if i >> k & 1 == 0 { lo } else { hi };
+            m.transform_point3(Vec3::new(pick(0, b.min.x, b.max.x), pick(1, b.min.y, b.max.y), pick(2, b.min.z, b.max.z)))
+        })
     }
 
     #[inline]
@@ -351,6 +436,7 @@ impl Field {
             r: f32,
             start: usize,
         }
+        let slack = self.slack.as_ref();
         let base = out.len();
         let mut st: [S; STACK] = [S { v: FAR, r: 0.0, start: base }; STACK];
         let mut n = 0;
@@ -361,39 +447,45 @@ impl Field {
             let i = (ins & INDEX) as usize;
             match ins >> SHIFT {
                 I_PRIM => {
-                    st[n] = S { v: self.prim(&self.prims[i], p), r: pr, start: out.len() };
+                    let more = slack.map_or(0.0, |s| s.prims[i]);
+                    st[n] = S { v: self.prim(&self.prims[i], p), r: pr + more, start: out.len() };
                     n += 1;
                     out.push(ins);
                 }
                 I_JOIN => {
-                    let j = &self.joins[i];
+                    let mut j = self.joins[i];
+                    let [k, more] = slack.map_or([j.k, 0.0], |s| s.joins[i]);
                     n -= 1;
                     let (a, b) = (st[n - 1], st[n]);
                     let (alo, ahi, blo, bhi) = (a.v - a.r, a.v + a.r, b.v - b.r, b.v + b.r);
                     let drop_b = match j.op {
-                        ADD => blo >= ahi + j.k,
-                        CUT => alo >= -blo + j.k,
-                        KEEP => alo >= bhi + j.k,
-                        _ => blo > j.k * 0.5,
+                        ADD => blo >= ahi + k,
+                        CUT => alo >= -blo + k,
+                        KEEP => alo >= bhi + k,
+                        _ => blo > k * 0.5,
                     };
                     if drop_b {
                         out.truncate(b.start);
                         continue;
                     }
-                    if j.op == ADD && alo >= bhi + j.k {
+                    if j.op == ADD && alo >= bhi + k {
                         out.drain(a.start..b.start);
                         st[n - 1] = S { start: a.start, ..b };
                         continue;
                     }
-                    st[n - 1] = S { v: join(j, a.v, b.v), r: a.r.max(b.r), start: a.start };
+                    j.k = k;
+                    st[n - 1] = S { v: join(&j, a.v, b.v), r: a.r.max(b.r) + more * 0.25, start: a.start };
                     out.push(ins);
                 }
                 I_POST => {
                     let q = &self.posts[i];
                     let s = &mut st[n - 1];
                     s.v = post(q, s.v, p);
+                    let more = slack.map_or(0.0, |s| s.posts[i]);
                     if q.kind == BUMP {
-                        s.r = (s.r + (2.0 * q.a.abs()).min((q.lip - 1.0) * pr)) / q.lip;
+                        s.r = (s.r + more + (2.0 * q.a.abs()).min((q.lip - 1.0) * pr)) / q.lip;
+                    } else {
+                        s.r += more;
                     }
                     out.push(ins);
                 }
@@ -494,6 +586,11 @@ impl Build<'_> {
             (full, full_scale)
         };
         let mut b = match &it.what {
+            What::Flat(_) => {
+                self.f.code.truncate(code_start);
+                self.f.warps.truncate(warp_at);
+                return None;
+            }
             What::Prim(def) => {
                 let mat = self.mat(&it.mat);
                 let first = self.f.outline.len() as u32;
@@ -757,7 +854,7 @@ fn unwarp(w: &Warp, d: f32, p: Vec3) -> f32 {
     (d * w.scale / w.lip).min(ball.max(0.0) + w.radius * 0.5).max(ball)
 }
 
-fn lattice(x: i32, y: i32, z: i32) -> f32 {
+pub fn lattice(x: i32, y: i32, z: i32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x8da6_b343)
         ^ (y as u32).wrapping_mul(0xd816_3841)
         ^ (z as u32).wrapping_mul(0xcb1a_b31f);
@@ -766,7 +863,7 @@ fn lattice(x: i32, y: i32, z: i32) -> f32 {
     (h >> 8) as f32 / 8_388_608.0 - 1.0
 }
 
-fn noise1(p: Vec3) -> f32 {
+pub fn noise1(p: Vec3) -> f32 {
     let i = p.floor();
     let f = p - i;
     let u = f * f * (3.0 - 2.0 * f);
@@ -929,7 +1026,8 @@ fn grid_ball(min: Vec3, cell: f32, at: [u32; 3], size: u32) -> (Vec3, f32) {
 #[derive(Clone, Debug)]
 pub struct Body {
     pub field: Field,
-    pub grid: Grid,
+    /// Shared by the moments of one frame.
+    pub grid: Arc<Grid>,
 }
 
 pub struct Hit {
@@ -939,7 +1037,7 @@ pub struct Hit {
 
 impl Body {
     pub fn new(field: Field, n: u32) -> Body {
-        let grid = Grid::new(&field, n);
+        let grid = Arc::new(Grid::new(&field, n));
         Body { field, grid }
     }
 
@@ -982,6 +1080,29 @@ impl Body {
             n += e * self.field.dist(code, p + e * h);
         }
         n.try_normalize().unwrap_or(Vec3::Y)
+    }
+
+    /// How far a bundle of rays around `d` surely meets nothing. `wide` is how far
+    /// from its middle the bundle reaches at distance 1.
+    pub fn clear(&self, o: Vec3, d: Vec3, wide: f32) -> f32 {
+        let g = &self.grid;
+        let inv = d.recip();
+        let (a, b) = ((g.min - o) * inv, (g.max() - o) * inv);
+        // the middle ray may miss the box while others hit it: go up to it first
+        let mut t = (o.clamp(g.min, g.max()).distance(o) - 1e-3 * g.cell).max(0.0) / (1.0 + wide);
+        let end = a.max(b).min_element().max(t) + g.cell * g.n as f32 * 2.0;
+        for _ in 0..200 {
+            if t >= end {
+                break;
+            }
+            let r = wide * t;
+            let f = self.free(o + d * t, r * 2.0 + g.cell) - r;
+            if f < r * 0.25 + g.cell * 0.05 {
+                break;
+            }
+            t += f / (1.0 + wide);
+        }
+        t
     }
 
     /// First surface along the ray. `cone` is how wide one picture dot is at distance 1.

@@ -6,17 +6,22 @@ use crate::diag::{Diag, Res, Span, closest};
 use crate::lex::{Tok, Token, lex};
 use crate::tr;
 
-pub const SETTINGS: &[&str] = &["camera", "sky", "sun", "lamp", "ground", "length", "fps"];
+pub const SETTINGS: &[&str] = &[
+    "camera", "sky", "sun", "lamp", "ground", "length", "fps", "screen", "shake", "shock", "ripple", "halo", "shutter",
+];
 
 pub const PROPS: &[&str] = &[
     "at", "turn", "pivot", "size", "soft", "color", "rough", "metal", "glow", "round", "shell",
-    "bump", "twist", "bend", "mirror", "show",
+    "bump", "twist", "bend", "mirror", "show", "opacity", "shadow", "shine", "bright", "layer",
 ];
 
 pub const KINDS: &[&str] = &[
     "ball", "egg", "box", "tube", "cone", "ring", "limb", "rope", "arm", "slab", "lathe", "word",
-    "group", "clay",
+    "group", "clay", "picture", "card", "puff", "steam", "light", "spark", "hoop",
 ];
+
+/// Flat things among `KINDS`.
+pub const FLAT: &[&str] = &["picture", "card", "puff", "steam", "light", "spark", "hoop"];
 
 const WORDS: &[&str] = &["let", "knob", "shape", "for", "if", "cut", "keep", "paint"];
 
