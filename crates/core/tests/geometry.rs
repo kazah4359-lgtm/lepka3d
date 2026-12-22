@@ -94,7 +94,7 @@ fn shared_grid_holds() {
     let scene = Scene::parse(src).unwrap();
     let worlds = (0..5).map(|k| scene.at(k as f64 * 0.02, &HashMap::new()).unwrap()).collect();
     let stages = lepka_core::render::Stage::moments(worlds, 32);
-    assert!(std::sync::Arc::ptr_eq(&stages[0].body.grid, &stages[4].body.grid), "the moments do not share a grid");
+    assert!(std::sync::Arc::ptr_eq(&stages[1].body.grid, &stages[4].body.grid), "the moments do not share a grid");
     for s in &stages {
         let b = &s.body;
         let mut dice = Dice(5);

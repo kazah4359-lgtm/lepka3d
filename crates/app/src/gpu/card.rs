@@ -101,7 +101,7 @@ impl Card {
             let data = b.get_mapped_range(..).ok()?;
             let mut out = Vec::with_capacity((w * h) as usize);
             for r in data.chunks_exact(row) {
-                out.extend(r[..w as usize * 4].chunks_exact(4).map(|c| [c[0], c[1], c[2]]));
+                out.extend(r[..w as usize * 4].as_chunks::<4>().0.iter().map(|c| [c[0], c[1], c[2]]));
             }
             out
         };

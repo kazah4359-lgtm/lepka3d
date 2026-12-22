@@ -84,21 +84,31 @@ impl Stage {
         Stage { world, body, bounds, size }
     }
 
-    /// The moments of one frame. Things move little between them, so they share
-    /// one grid, made to hold for all.
+    /// The moments of one frame. Things move little between them, so all but the
+    /// first share one grid, made to hold for each. The first is drawn in full:
+    /// a grid of its own pays off.
     pub fn moments(worlds: Vec<World>, grid: u32) -> Vec<Stage> {
-        let mut fields: Vec<Field> = worlds.iter().map(Field::new).collect();
-        let (first, rest) = fields.split_first_mut().expect("a frame has a moment");
-        if rest.is_empty() || !first.sweep(rest) {
-            return worlds.into_iter().zip(fields).map(|(w, f)| Self::with(w.into(), f, grid)).collect();
+        let mut fields = worlds.iter().map(Field::new).collect::<Vec<_>>().into_iter();
+        let mut worlds = worlds.into_iter();
+        let mut out = vec![Self::with(worlds.next().expect("a frame has a moment").into(), fields.next().unwrap(), grid)];
+        let mut fields: Vec<Field> = fields.collect();
+        let shared = fields.split_first_mut().and_then(|(first, rest)| {
+            let one = !rest.is_empty() && first.sweep(rest);
+            one.then(|| (Arc::new(Grid::new(first, grid)), first.bounds))
+        });
+        for (w, mut field) in worlds.zip(fields) {
+            out.push(match &shared {
+                Some((g, bounds)) => {
+                    field.bounds = *bounds;
+                    Self::of(w.into(), Body { field, grid: g.clone() })
+                }
+                None => Self::with(w.into(), field, grid),
+            });
         }
-        let grid = Arc::new(Grid::new(first, grid));
-        let bounds = first.bounds;
-        let mut out: Vec<Stage> = Vec::with_capacity(worlds.len());
-        for (w, f) in worlds.into_iter().zip(fields) {
-            let mut field = f;
-            field.bounds = bounds;
-            out.push(Self::of(w.into(), Body { field, grid: grid.clone() }));
+        // the look must not change from moment to moment
+        let (bounds, size) = (out[0].bounds, out[0].size);
+        for s in &mut out {
+            (s.bounds, s.size) = (bounds, size);
         }
         out
     }
@@ -229,8 +239,8 @@ impl Stage {
     /// The dear part of lighting a point: rays to every light and around it.
     fn seen(&self, dot: &Dot) -> Seen {
         let mut out = Seen { open: self.open(dot.p, dot.n), lights: [-1.0; 9] };
-        for k in 0..=self.world.lamps.len() {
-            out.lights[k] = self.reach(k, dot);
+        for (k, l) in out.lights.iter_mut().enumerate().take(1 + self.world.lamps.len()) {
+            *l = self.reach(k, dot);
         }
         out
     }

@@ -64,14 +64,14 @@ pub fn decode(c: Vec3) -> Vec3 {
 
 /// How many moments a frame needs so that `far` dots of movement look smooth.
 pub fn moments_for(far: f32) -> u32 {
-    if far < 0.75 { 1 } else { ((far / 1.6).ceil() as u32).clamp(4, 16) }
+    if far < 0.75 { 1 } else { ((far / 2.2).ceil() as u32).clamp(4, 16) }
 }
 
 /// The farthest anything goes on the screen between two moments, in dots.
 pub fn travel(a: &World, ca: &Camera, b: &World, cb: &Camera, w: u32, h: u32) -> f32 {
     let mut far = reach(a, ca, b, cb, w, h).into_iter().fold(0.0, f32::max);
     let s = sheet::travel(&sheet::sheets(a, ca, w, h), &sheet::sheets(b, cb, w, h));
-    far = s.into_iter().filter(|v| *v < f32::MAX).fold(far, f32::max);
+    far = s.into_iter().filter(|v| *v < w.max(h) as f32 * 0.25).fold(far, f32::max);
     let (wa, wb) = (Warp::new(a, ca, w, h), Warp::new(b, cb, w, h));
     far.max(wa.apart(&wb, w, h))
 }
@@ -100,7 +100,8 @@ fn reach(a: &World, ca: &Camera, b: &World, cb: &Camera, w: u32, h: u32) -> Vec<
                     far = far.max(x.0.distance(y.0));
                 }
             }
-            far
+            // what goes across a quarter of the picture at once did not fly there, it jumped
+            if far < w.max(h) as f32 * 0.25 { far } else { 0.0 }
         })
         .collect()
 }

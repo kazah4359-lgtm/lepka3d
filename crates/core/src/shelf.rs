@@ -42,7 +42,9 @@ impl Image {
     /// `rgba`: four bytes a dot, colours not multiplied, rows from the top.
     pub fn new(w: u32, h: u32, rgba: &[u8]) -> Image {
         let dots: Vec<[f32; 4]> = rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| {
                 let a = c[3] as f32 / 255.0;
                 [c[0] as f32 / 255.0 * a, c[1] as f32 / 255.0 * a, c[2] as f32 / 255.0 * a, a]
@@ -85,7 +87,7 @@ impl Image {
         let i = r.next_frame(&mut buf).map_err(|e| e.to_string())?;
         let rgba: Vec<u8> = match i.color_type {
             png::ColorType::Rgba => buf[..i.buffer_size()].to_vec(),
-            png::ColorType::GrayscaleAlpha => buf[..i.buffer_size()].chunks_exact(2).flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
+            png::ColorType::GrayscaleAlpha => buf[..i.buffer_size()].as_chunks::<2>().0.iter().flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
             _ => return Err("unexpected colours".into()),
         };
         Ok(Image::new(i.width, i.height, &rgba))
