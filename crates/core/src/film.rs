@@ -6,11 +6,12 @@
 //! that changes something: along edges and where things move. The graphics card
 //! draws everything every time (`frame.wgsl` in the app has the twins).
 
+use crate::field::Beam;
 use crate::render::{GROUND, Lens, Picture, Stage};
 use crate::sheet::{self, Sheet};
 use crate::shelf::Image;
 use crate::world::{Camera, What, World, decode1, linear_to_srgb};
-use glam::{Affine3A, Vec2, Vec3};
+use glam::{Affine3A, UVec2, Vec2, Vec3};
 use rayon::prelude::*;
 use std::sync::OnceLock;
 
@@ -32,6 +33,18 @@ pub struct Dot {
     /// Light that spills over the edge of what shines: the halo is made of it.
     pub light: Vec3,
     pub id: u32,
+    /// How much shows through a clear thing here; the rest is about what is behind it.
+    pub clear: f32,
+    /// `paint` without what is behind.
+    pub body: Vec3,
+    /// How far the next solid surface is, and from how many dots aside flat things
+    /// before it are seen.
+    pub deep: f32,
+    pub off: Vec2,
+}
+
+impl Dot {
+    pub const EMPTY: Dot = Dot { paint: Vec3::ZERO, depth: DEEP, light: Vec3::ZERO, id: 0, clear: 0.0, body: Vec3::ZERO, deep: DEEP, off: Vec2::ZERO };
 }
 
 /// Nothing is that far away.
@@ -39,6 +52,8 @@ pub const DEEP: f32 = 1e30;
 
 /// Work is given out in squares of this many dots.
 const TILE: u32 = 16;
+/// And looked over in squares of this many of those.
+const WIDE: u32 = 4;
 
 /// Where inside a dot ray `k` goes: evenly spread for any number of rays.
 pub fn jitter(k: u32) -> Vec2 {
@@ -113,8 +128,9 @@ pub fn frame(moments: &[Moment], w: u32, h: u32, rays: u32, seed: u32) -> Pictur
     let n = (moments.len() as u32).max(rays).max(1);
     let size = (w * h) as usize;
     let at = |k: u32| &moments[(k as usize * moments.len()) / n as usize];
-    let lists: Vec<Vec<Sheet>> = moments.iter().map(|m| sheet::sheets(&m.stage.world, &m.cam, w, h)).collect();
-    let list = |k: u32| &lists[(k as usize * moments.len()) / n as usize];
+    let mut lists: Vec<Vec<Sheet>> = moments.iter().map(|m| sheet::sheets(&m.stage.world, &m.cam, w, h)).collect();
+    let fixed = sheet::settle(&mut lists);
+    let which = |k: u32| (k as usize * moments.len()) / n as usize;
     let warps: Vec<Warp> = moments.iter().map(|m| Warp::new(&m.stage.world, &m.cam, w, h)).collect();
     let pics: Vec<Vec<&Image>> = moments.iter().map(|m| m.stage.world.pictures.iter().map(|p| &**p).collect()).collect();
     let pic = |k: u32| &pics[(k as usize * moments.len()) / n as usize][..];
@@ -124,7 +140,7 @@ pub fn frame(moments: &[Moment], w: u32, h: u32, rays: u32, seed: u32) -> Pictur
     // and everything that goes over them
     let mut whole = base.clone();
     whole.par_chunks_mut((w * TILE) as usize).enumerate().for_each(|(b, part)| {
-        sheet::paint(list(0), pic(0), part, w, b as u32 * TILE);
+        sheet::paint(&lists[0], pic(0), part, w, b as u32 * TILE);
     });
 
     let (cols, rows) = (w.div_ceil(TILE), h.div_ceil(TILE));
@@ -135,14 +151,36 @@ pub fn frame(moments: &[Moment], w: u32, h: u32, rays: u32, seed: u32) -> Pictur
         let far = if moments.len() > 1 { reach(&first.stage.world, &first.cam, &last.stage.world, &last.cam, w, h) } else { Vec::new() };
         let same = moments.len() == 1;
         busy = edges(&base, w, h, |id| if same { 0.0 } else { far.get(id as usize).copied().unwrap_or(if far.is_empty() { 24.0 } else { 0.0 }) });
+        // what is not there yet at the first moment has no edges in it
+        for m in moments.iter().filter(|m| m.stage.world.items.len() != first.stage.world.items.len()) {
+            let f = &m.stage.body.field;
+            for p in &f.prims {
+                let (mut lo, mut hi) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+                for c in f.corners(p).iter().filter_map(|c| sheet::on_screen(&m.cam, w, h, *c)) {
+                    (lo, hi) = (lo.min(c.0), hi.max(c.0));
+                }
+                let (lo, hi) = ((lo - 3.0).max(Vec2::ZERO).as_uvec2(), (hi + 4.0).max(Vec2::ZERO).as_uvec2().min(UVec2::new(w, h)));
+                for y in lo.y..hi.y {
+                    busy[(y * w + lo.x.min(hi.x)) as usize..(y * w + hi.x) as usize].fill(true);
+                }
+            }
+        }
         live = vec![false; (cols * rows) as usize];
         for (i, _) in busy.iter().enumerate().filter(|(_, b)| **b) {
             live[(i as u32 / w / TILE * cols + i as u32 % w / TILE) as usize] = true;
         }
         if !same {
-            moving(&lists, &mut live, cols, w, h);
+            moving(&lists, &fixed, &mut live, cols, w, h);
         }
     }
+    // for each square of each moment: the sheets that touch it
+    let bins: Vec<Vec<Vec<u32>>> = if live.contains(&true) { lists.par_iter().map(|l| bins(l, &live, cols, w, h)).collect() } else { Vec::new() };
+    // how many of them are the same at all moments, counted from the farthest
+    let calm: Vec<usize> = (0..live.len())
+        .into_par_iter()
+        .with_min_len(64)
+        .map(|t| bins.iter().zip(&fixed).map(|(b, f)| b[t].iter().take_while(|i| f[**i as usize]).count()).min().unwrap_or(0))
+        .collect();
     // from where an item is at moment `k` back to where it was at the first one
     let back: Vec<Vec<Affine3A>> = if moments.len() > 1 && n > 1 {
         let here = places(&first.stage.world);
@@ -156,35 +194,110 @@ pub fn frame(moments: &[Moment], w: u32, h: u32, rays: u32, seed: u32) -> Pictur
     let eye = first.stage.lens(&first.cam, w, h);
     // the light on a thing hardly changes while the shutter is open: take it from
     // the first moment, and only look for what is seen where
-    let solid = |k: u32, m: &Moment, lens: &Lens, x: f32, y: f32| -> Dot {
-        if let Some((id, p, depth)) = m.stage.touch(&m.cam, lens, x, y) {
-            let then = match back.get((k as usize * moments.len()) / n as usize) {
-                Some(b) if id != GROUND => b.get(id as usize).map(|b| b.transform_point3(p)),
-                _ => Some(p),
-            };
-            if let Some(at) = then.and_then(|p| eye.find(&first.cam, p))
-                && let Some((paint, light)) = borrow(&base, w, h, at, id)
-            {
-                return Dot { paint, depth, light, id };
+    let solid = |k: u32, m: &Moment, lens: &Lens, beam: &Beam, mid: Vec3, x: f32, y: f32| -> Dot {
+        let d = lens.ray(x, y);
+        let Some(q) = m.stage.touch(&m.cam, lens, beam, mid, d) else {
+            return m.stage.nothing(lens, &m.cam, d);
+        };
+        let then = match back.get(which(k)) {
+            Some(b) if q.id != GROUND => b.get(q.id as usize).map(|b| b.transform_point3(q.p)),
+            _ => Some(q.p),
+        };
+        if let Some(at) = then.and_then(|p| eye.find(&first.cam, p))
+            && let Some((paint, light)) = borrow(&base, w, h, at, q.id)
+        {
+            return Dot { paint, depth: q.t * d.dot(lens.f), light, id: q.id, ..Dot::EMPTY };
+        }
+        m.stage.show(lens, &m.cam, d, &q, first.stage, then.unwrap_or(q.p))
+    };
+    // what rays can meet in larger squares, to cut smaller ones out of
+    let lenses: Vec<Lens> = moments.iter().map(|m| m.stage.lens(&m.cam, w, h)).collect();
+    let (wc, wr) = (cols.div_ceil(WIDE), rows.div_ceil(WIDE));
+    let mut asked = vec![false; (wc * wr) as usize];
+    for (i, _) in busy.iter().enumerate().filter(|(_, b)| **b) {
+        asked[(i as u32 / w / TILE / WIDE * wc + i as u32 % w / TILE / WIDE) as usize] = true;
+    }
+    let wide: Vec<Option<Beam>> = (0..moments.len() * asked.len())
+        .into_par_iter()
+        .map(|i| {
+            let (m, t) = (i / asked.len(), i % asked.len());
+            let (x, y) = (t as u32 % wc * WIDE * TILE, t as u32 / wc * WIDE * TILE);
+            asked[t].then(|| moments[m].stage.beam(&moments[m].cam, &lenses[m], (x, y, (x + WIDE * TILE).min(w), (y + WIDE * TILE).min(h)), None))
+        })
+        .collect();
+    // all rays of a square; where much is close together, quarter by quarter
+    fn quarters<'b>(
+        (m, lens): (&'b Moment, &'b Lens),
+        beam: &Beam,
+        (x0, y0, x1, y1): (u32, u32, u32, u32),
+        busy: &impl Fn(u32, u32) -> bool,
+        dot: &mut impl FnMut(&Beam, Vec3, u32, u32),
+    ) {
+        if !(y0..y1).any(|y| (x0..x1).any(|x| busy(x, y))) {
+            return;
+        }
+        let beam = m.stage.beam(&m.cam, lens, (x0, y0, x1, y1), Some(beam));
+        let (mx, my) = ((x0 + x1) / 2, (y0 + y1) / 2);
+        if beam.len() > 40 && x1 - x0 > 4 && y1 - y0 > 4 {
+            for part in [(x0, y0, mx, my), (mx, y0, x1, my), (x0, my, mx, y1), (mx, my, x1, y1)] {
+                quarters((m, lens), &beam, part, busy, dot);
+            }
+            return;
+        }
+        let mid = lens.ray((x0 + x1) as f32 * 0.5, (y0 + y1) as f32 * 0.5);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                if busy(x, y) {
+                    dot(&beam, mid, x, y);
+                }
             }
         }
-        m.stage.solid(lens, &m.cam, x, y)
+    }
+    let rays = |k: u32, beam: &Beam, part: (u32, u32, u32, u32), out: &mut [Dot], (tx, ty, wide): (u32, u32, u32)| {
+        let (m, lens, j) = (at(k), &lenses[which(k)], jitter(k));
+        quarters((m, lens), beam, part, &|x, y| busy[(y * w + x) as usize], &mut |beam, mid, x, y| {
+            out[((y - ty) * wide + x - tx) as usize] = solid(k, m, lens, beam, mid, x as f32 + j.x, y as f32 + j.y);
+        });
     };
+    let square = |t: u32| {
+        let (tx, ty) = (t % cols * TILE, t / cols * TILE);
+        (tx, ty, (tx + TILE).min(w), (ty + TILE).min(h))
+    };
+    // a square without solid edges, with everything in it that never changes
+    let under: Vec<Option<Vec<Dot>>> = (0..live.len() as u32)
+        .into_par_iter()
+        .map(|t| {
+            let (tx, ty, ex, ey) = square(t);
+            if !live[t as usize] || calm[t as usize] == 0 || (ty..ey).any(|y| busy[(y * w + tx) as usize..(y * w + ex) as usize].contains(&true)) {
+                return None;
+            }
+            let mut d: Vec<Dot> = (ty..ey).flat_map(|y| &base[(y * w + tx) as usize..(y * w + ex) as usize]).copied().collect();
+            for i in &bins[0][t as usize][..calm[t as usize]] {
+                sheet::paint_one(&lists[0][*i as usize], pic(0), &mut d, (tx, ty, ex, ey));
+            }
+            Some(d)
+        })
+        .collect();
     let tile = |k: u32, t: u32, out: &mut Vec<Dot>| {
         // a square of the picture at moment `k`, before the whole is bent
-        let (tx, ty) = (t % cols * TILE, t / cols * TILE);
-        let (ex, ey) = ((tx + TILE).min(w), (ty + TILE).min(h));
-        let m = at(k);
-        let lens = m.stage.lens(&m.cam, w, h);
-        let j = jitter(k);
+        let (tx, ty, ex, ey) = square(t);
         out.clear();
-        for y in ty..ey {
-            for x in tx..ex {
-                let i = (y * w + x) as usize;
-                out.push(if busy[i] { solid(k, m, &lens, x as f32 + j.x, y as f32 + j.y) } else { base[i] });
+        let mut from = 0;
+        if let Some(d) = &under[t as usize] {
+            out.extend_from_slice(d);
+            from = calm[t as usize];
+        } else {
+            for y in ty..ey {
+                out.extend_from_slice(&base[(y * w + tx) as usize..(y * w + ex) as usize]);
+            }
+            if let Some(b) = &wide[which(k) * asked.len() + (t / cols / WIDE * wc + t % cols / WIDE) as usize] {
+                rays(k, b, (tx, ty, ex, ey), out, (tx, ty, ex - tx));
             }
         }
-        sheet::paint_square(list(k), pic(k), out, (tx, ty, ex, ey));
+        let l = which(k);
+        for i in &bins[l][t as usize][from..] {
+            sheet::paint_one(&lists[l][*i as usize], pic(k), out, (tx, ty, ex, ey));
+        }
     };
 
     let mut sum: Vec<(Vec3, Vec3)>;
@@ -242,7 +355,18 @@ pub fn frame(moments: &[Moment], w: u32, h: u32, rays: u32, seed: u32) -> Pictur
     develop(sum, ids, &first.stage.world, w, h, seed)
 }
 
-/// The same with real light: `rays` paths through each dot, shared by the moments.
+/// A moment drawn without any shortcuts, as light: what `frame` must come close to.
+/// Halo and grain are left out.
+pub fn whole(m: &Moment, w: u32, h: u32, k: u32) -> Vec<[f32; 3]> {
+    let (lens, j) = (m.stage.lens(&m.cam, w, h), jitter(k));
+    let mut dots: Vec<Dot> = (0..w * h).into_par_iter().map(|i| m.stage.solid(&lens, &m.cam, (i % w) as f32 + j.x, (i / w) as f32 + j.y)).collect();
+    let pics: Vec<&Image> = m.stage.world.pictures.iter().map(|p| &**p).collect();
+    sheet::paint(&sheet::sheets(&m.stage.world, &m.cam, w, h), &pics, &mut dots, w, 0);
+    let bend = Warp::new(&m.stage.world, &m.cam, w, h);
+    (0..dots.len()).map(|i| decode(bend.dot(&dots, w, h, i % w as usize, i / w as usize).0).into()).collect()
+}
+
+/// `frame` with real light: `rays` paths through each dot, shared by the moments.
 pub fn fine(moments: &[Moment], w: u32, h: u32, rays: u32, seed: u32) -> Picture {
     let part = 1.0 / moments.len() as f32;
     let mut sum = vec![(Vec3::ZERO, Vec3::ZERO); (w * h) as usize];
@@ -298,6 +422,10 @@ fn borrow(d: &[Dot], w: u32, h: u32, at: Vec2, id: u32) -> Option<(Vec3, Vec3)> 
             }
             let q = &d[(y as u32 * w + x as u32) as usize];
             if q.id == id {
+                // what is behind it moves by itself
+                if q.clear > 0.0 {
+                    return None;
+                }
                 let k = wx * wy + 1e-3;
                 c += q.paint * k;
                 l += q.light * k;
@@ -309,7 +437,7 @@ fn borrow(d: &[Dot], w: u32, h: u32, at: Vec2, id: u32) -> Option<(Vec3, Vec3)> 
 }
 
 /// Own space to the world for every item.
-fn places(world: &World) -> Vec<Affine3A> {
+pub(crate) fn places(world: &World) -> Vec<Affine3A> {
     let mut out = vec![Affine3A::IDENTITY; world.items.len()];
     // parents come after their children
     for i in (0..world.items.len()).rev() {
@@ -392,30 +520,35 @@ fn edges(d: &[Dot], w: u32, h: u32, far: impl Fn(u32) -> f32 + Sync) -> Vec<bool
     on
 }
 
+/// The squares a sheet touches.
+fn squares(s: &Sheet, cols: u32, w: u32, h: u32) -> impl Iterator<Item = usize> {
+    let [x0, y0, x1, y1] = sheet::frame_of(s);
+    let (x1, y1) = (x1.min(w).max(x0 + 1), y1.min(h).max(y0 + 1));
+    let all = (y0 / TILE..y1.div_ceil(TILE)).flat_map(move |y| (x0 / TILE..x1.div_ceil(TILE)).map(move |x| (x, y)));
+    let ring = sheet::line_of(s);
+    all.filter(move |(x, y)| {
+        // a hoop is empty inside
+        ring.is_none_or(|(at, r, near)| (at.distance(Vec2::new(*x as f32 + 0.5, *y as f32 + 0.5) * TILE as f32) - r).abs() < near + TILE as f32)
+    })
+    .map(move |(x, y)| (y * cols + x) as usize)
+}
+
 /// Mark the squares where flat things change between moments.
-fn moving(lists: &[Vec<Sheet>], live: &mut [bool], cols: u32, w: u32, h: u32) {
-    let mut mark = |s: &Sheet| {
-        let (x0, y0) = (s.edge[0] as u32 / TILE, s.edge[1] as u32 / TILE);
-        let (x1, y1) = ((s.edge[2] as u32).min(w - 1) / TILE, (s.edge[3] as u32).min(h - 1) / TILE);
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                live[(y * cols + x) as usize] = true;
-            }
-        }
-    };
-    let first = &lists[0];
-    for l in &lists[1..] {
-        if l.len() == first.len() && l.iter().zip(first).all(|(a, b)| a.item == b.item) {
-            for (a, b) in l.iter().zip(first) {
-                if bytemuck::bytes_of(a) != bytemuck::bytes_of(b) {
-                    mark(a);
-                    mark(b);
-                }
-            }
-        } else {
-            l.iter().chain(first).for_each(&mut mark);
+fn moving(lists: &[Vec<Sheet>], fixed: &[Vec<bool>], live: &mut [bool], cols: u32, w: u32, h: u32) {
+    for (l, f) in lists.iter().zip(fixed) {
+        for (s, _) in l.iter().zip(f).filter(|(_, f)| !**f) {
+            squares(s, cols, w, h).for_each(|t| live[t] = true);
         }
     }
+}
+
+/// For each live square the sheets that touch it, in their order.
+fn bins(list: &[Sheet], live: &[bool], cols: u32, w: u32, h: u32) -> Vec<Vec<u32>> {
+    let mut out = vec![Vec::new(); live.len()];
+    for (i, s) in list.iter().enumerate() {
+        squares(s, cols, w, h).filter(|t| live[*t]).for_each(|t| out[t].push(i as u32));
+    }
+    out
 }
 
 // ------------------------------------------------------ the picture as a whole

@@ -6,6 +6,7 @@ use lepka_core::film::{self, Moment};
 use lepka_core::render::{Picture, Stage, cells_for};
 use lepka_core::tr;
 use lepka_core::world::{Camera, World};
+use rayon::prelude::*;
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
 
@@ -30,6 +31,8 @@ pub struct Plan<'a> {
     pub size: (u32, u32),
     pub fps: f64,
     pub frames: u32,
+    /// The first frame to draw.
+    first: u32,
     shutter: f64,
     /// A scene without its own camera is filmed from one place.
     still: Option<Camera>,
@@ -47,13 +50,15 @@ impl<'a> Plan<'a> {
         let (w, h) = size_of(o, &first, (960, 540));
         // video codecs want even sizes
         let size = (w & !1, h & !1);
-        let frames = (first.length * fps).round().max(1.0) as u32;
+        let all = (first.length * fps).round().max(1.0) as u32;
+        let (from, to) = o.part.map_or((0, all), |(a, b)| (((a * fps).round() as u32).min(all - 1), ((b * fps).round() as u32).min(all)));
+        let frames = to.saturating_sub(from).max(1);
         let shutter = if o.blur { first.finish.shutter as f64 } else { 0.0 };
         let still = match first.camera {
             Some(_) => None,
             None => Some(camera(s, &Stage::new(first, 8), o, size.0 as f32 / size.1 as f32)?),
         };
-        Ok(Plan { s, o, size, fps, frames, shutter, still })
+        Ok(Plan { s, o, size, fps, frames, first: from, shutter, still })
     }
 
     pub fn camera(&self, stage: &Stage) -> Result<Camera, String> {
@@ -65,7 +70,7 @@ impl<'a> Plan<'a> {
 
     /// The moments that make up frame `i`: one when nothing moves, more the faster it goes.
     pub fn moments(&self, i: u32) -> Result<Vec<World>, String> {
-        let t = i as f64 / self.fps;
+        let t = (self.first + i) as f64 / self.fps;
         let first = self.s.at(t, &self.o.knobs)?;
         if self.shutter <= 0.0 {
             return Ok(vec![first]);
@@ -75,9 +80,8 @@ impl<'a> Plan<'a> {
         let eye = |w: &World| self.still.or(w.camera).unwrap_or(Camera { from: glam::Vec3::Z, look: glam::Vec3::ZERO, lens: 45.0 });
         let n = film::moments_for(film::travel(&first, &eye(&first), &last, &eye(&last), self.size.0, self.size.1));
         let mut out = vec![first];
-        for k in 1..n {
-            out.push(self.s.at(t + open * k as f64 / n as f64, &self.o.knobs)?);
-        }
+        let rest: Result<Vec<World>, String> = (1..n).into_par_iter().map(|k| self.s.at(t + open * k as f64 / n as f64, &self.o.knobs)).collect();
+        out.extend(rest?);
         Ok(out)
     }
 }
@@ -91,7 +95,7 @@ pub type Ready = Vec<(Stage, Camera)>;
 pub fn ready(p: &Plan, i: u32, live: bool) -> Result<Ready, String> {
     let worlds = p.moments(i)?;
     let cells = cells_for(&worlds[0], live || (worlds.len() > 1 && p.o.fine.is_none()));
-    Stage::moments(worlds, cells)
+    Stage::moments(worlds, cells, live)
         .into_iter()
         .map(|s| {
             let cam = p.camera(&s)?;
@@ -114,7 +118,6 @@ pub fn by_processor(p: &Plan, i: u32) -> Result<Picture, String> {
 /// Frames drawn by the graphics card. While it draws some, the processor's cores
 /// prepare the next ones.
 pub fn by_card(p: &Plan, card: &mut Card, frames: std::ops::Range<u32>, mut take: impl FnMut(u32, Vec<[u8; 3]>) -> Done) -> Done {
-    use rayon::prelude::*;
     let group = (rayon::current_num_threads() as u32).clamp(2, 8);
     let (send, get) = std::sync::mpsc::sync_channel::<Vec<(u32, Result<Ready, String>)>>(1);
     std::thread::scope(|s| {

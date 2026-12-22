@@ -122,7 +122,7 @@ pub fn strokes(text: &str, gap: f32) -> (Vec<Stroke>, Option<char>) {
                     let smooth = crate::eval::smooth_line(
                         &from.iter().map(|p| glam::Vec3::new(p[0], p[1], 0.0)).collect::<Vec<_>>(),
                         false,
-                        4,
+                        7,
                     );
                     line.pop();
                     line.extend(smooth.iter().map(|p| [p.x, p.y]));
@@ -158,9 +158,9 @@ fn point(p: &str, x: f32) -> [f32; 2] {
 }
 
 fn oval(lo: [f32; 2], hi: [f32; 2]) -> Stroke {
-    (0..=20)
+    (0..=40)
         .map(|i| {
-            let a = std::f32::consts::TAU * i as f32 / 20.0;
+            let a = std::f32::consts::TAU * i as f32 / 40.0;
             // a little squarer than an ellipse
             let f = |v: f32| 0.5 + 0.5 * v.signum() * v.abs().powf(0.85);
             [lo[0] + (hi[0] - lo[0]) * f(a.sin()), lo[1] + (hi[1] - lo[1]) * f(a.cos())]

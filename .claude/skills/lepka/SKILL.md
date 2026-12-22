@@ -31,3 +31,16 @@ What goes wrong most often:
 
 Characters read best with a clear silhouette, a big head, eyes low and wide
 apart, and few parts melted with `clay(0.1)` to `clay(0.2)`.
+
+## Ads for screens
+
+For a flat ad start with `screen(width, height)`: one unit is one dot, the text's
+order is the order of layers. `examples/ad/soup.lepka` in the engine's repository
+shows pictures, steam, a splash and a blow.
+
+- The person's logo, texts and prices are theirs: put them in as given, change nothing.
+- `lepka look` shows eight moments of the ad side by side. Check a fast place with
+  `lepka movie ad.lepka -o part.mp4 --part 1-1.6` before the whole clip.
+- What sells: one thing at a time, a price that lands with `shake` and `shock`, a
+  second or two of rest after it, and letters nobody covers.
+- The end must meet the beginning: take everything from `loop` and `after`.

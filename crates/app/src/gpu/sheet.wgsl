@@ -17,7 +17,11 @@ struct Sheet {
 // level's start and size
 @group(0) @binding(2) var<storage, read> images: array<vec4u>;
 @group(0) @binding(3) var<storage, read> dots: array<u32>;
+// how far the solid surface is, how far the next one behind a clear thing, and
+// from how many dots aside flat things between the two are seen
 @group(0) @binding(4) var solid_depth: texture_2d<f32>;
+// the light of a clear thing itself, and how much shows through it
+@group(0) @binding(5) var solid_body: texture_2d<f32>;
 
 const MARGIN = 5.0;
 
@@ -244,7 +248,17 @@ struct Out { @location(0) paint: vec4f, @location(1) light: vec4f }
 
 @fragment
 fn film(c: Corner) -> Out {
-    let far = textureLoad(solid_depth, vec2i(c.at.xy), 0).x;
-    let f = look(c.i, c.at.x, c.at.y, far);
+    let at = vec2i(c.at.xy);
+    let solid = textureLoad(solid_depth, at, 0);
+    var f = look(c.i, c.at.x, c.at.y, solid.x);
+    let body = textureLoad(solid_body, at, 0);
+    if body.w > 0.0 {
+        // `through` in sheet.rs
+        let far = look(c.i, c.at.x + solid.z, c.at.y + solid.w, solid.y);
+        let near = look(c.i, c.at.x + solid.z, c.at.y + solid.w, solid.x);
+        let b = far.c - near.c;
+        f.c += vec4f(b.rgb * body.w + body.rgb * b.w, b.w);
+        f.light = max(f.light, far.light * body.w);
+    }
     return Out(f.c, vec4f(f.c.rgb * f.light, f.c.a));
 }

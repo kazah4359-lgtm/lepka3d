@@ -11,7 +11,7 @@ pub const SETTINGS: &[&str] = &[
 ];
 
 pub const PROPS: &[&str] = &[
-    "at", "turn", "pivot", "size", "soft", "color", "rough", "metal", "glow", "round", "shell",
+    "at", "turn", "pivot", "size", "soft", "color", "rough", "metal", "glow", "clear", "round", "shell",
     "bump", "twist", "bend", "mirror", "show", "opacity", "shadow", "shine", "bright", "layer",
 ];
 
@@ -293,8 +293,8 @@ impl Parser<'_> {
             let next_ok = matches!(self.peek2(), Tok::P("(" | ":" | "{")) || WORDS.contains(&w.as_str());
             if same_line && !next_ok {
                 let help = match closest(&w, PROPS.iter().copied()) {
-                    _ if ["opacity", "alpha", "transparent", "transparency", "glass"].contains(&w.as_str()) => {
-                        tr!("прозрачности в движке пока нет", "the engine has no transparency yet")
+                    _ if ["alpha", "transparent", "transparency", "glass"].contains(&w.as_str()) => {
+                        tr!("прозрачность тел: clear 0.9, плоских вещей: opacity 0.5", "solids: clear 0.9, flat things: opacity 0.5")
                     }
                     Some(p) => tr!("может быть, `{}`?", "did you mean `{}`?", p),
                     None => tr!("свойства: {}", "properties: {}", PROPS.join(", ")),

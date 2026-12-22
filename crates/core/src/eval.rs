@@ -386,6 +386,7 @@ impl<'a> Eval<'a> {
                 "rough" => mat.rough = self.num(&p.value)?.clamp(0.03, 1.0) as f32,
                 "metal" => mat.metal = self.num(&p.value)?.clamp(0.0, 1.0) as f32,
                 "glow" => mat.glow = self.num(&p.value)?.max(0.0) as f32,
+                "clear" => mat.clear = self.num(&p.value)?.clamp(0.0, 1.0) as f32,
                 "round" => round = self.num(&p.value)? as f32,
                 "shell" => shell = self.num(&p.value)?.max(0.0) as f32,
                 "twist" => twist = self.num(&p.value)? as f32,
@@ -434,7 +435,7 @@ impl<'a> Eval<'a> {
 
         let first = self.world.items.len();
         let inner = Ctx { mat, soft: 0.0, lump: false, top: false };
-        if let Some(wrong) = n.props.iter().find(|p| flat && matches!(p.name.as_str(), "soft" | "shell" | "bump" | "twist" | "bend" | "rough" | "metal")) {
+        if let Some(wrong) = n.props.iter().find(|p| flat && matches!(p.name.as_str(), "soft" | "shell" | "bump" | "twist" | "bend" | "rough" | "metal" | "clear")) {
             return Err(Diag::new(wrong.span, tr!("`{}` не бывает у плоских вещей ({})", "flat things ({1}) have no `{0}`", wrong.name, FLAT.join(", "))));
         }
         if flat && n.op != Op::Add {
@@ -1093,12 +1094,13 @@ impl<'a> Eval<'a> {
             return r;
         }
         if name == "mat" {
-            let a = self.named(name, args, &["color", "rough", "metal", "glow"], 1, s)?;
+            let a = self.named(name, args, &["color", "rough", "metal", "glow", "clear"], 1, s)?;
             return Ok(Value::Mat(Mat {
                 color: self.color_of(&a[0], Vec3::ONE)?,
                 rough: self.num_of(&a[1], 0.65)?.clamp(0.03, 1.0) as f32,
                 metal: self.num_of(&a[2], 0.0)?.clamp(0.0, 1.0) as f32,
                 glow: self.num_of(&a[3], 0.0)?.max(0.0) as f32,
+                clear: self.num_of(&a[4], 0.0)?.clamp(0.0, 1.0) as f32,
             }));
         }
         if name == "after" {

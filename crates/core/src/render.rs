@@ -4,7 +4,7 @@
 //! shader). `fine` follows light around the scene: soft shadows, colour bouncing
 //! from one thing to another, real reflections.
 
-use crate::field::{Body, Bounds, Field, Grid};
+use crate::field::{Beam, Body, Bounds, Field, Grid};
 use crate::film;
 use crate::world::{Camera, Mat, World, linear_to_srgb};
 use glam::{Vec2, Vec3};
@@ -21,6 +21,8 @@ pub const FILL: f32 = 0.6;
 
 /// Space between letters on flat pictures.
 const GAP: f32 = 0.3;
+/// How strongly clear things bend what is behind them.
+pub const LENS: f32 = 0.35;
 
 #[derive(Clone, Debug)]
 pub struct Picture {
@@ -86,25 +88,32 @@ impl Stage {
 
     /// The moments of one frame. Things move little between them, so all but the
     /// first share one grid, made to hold for each. The first is drawn in full:
-    /// a grid of its own pays off.
-    pub fn moments(worlds: Vec<World>, grid: u32) -> Vec<Stage> {
-        let mut fields = worlds.iter().map(Field::new).collect::<Vec<_>>().into_iter();
+    /// a grid of its own pays off. Unless `whole`, the others get no grid at all:
+    /// `film::frame` finds its way without and takes the light from the first.
+    pub fn moments(worlds: Vec<World>, grid: u32, whole: bool) -> Vec<Stage> {
+        let mut fields = worlds.par_iter().map(Field::new).collect::<Vec<_>>().into_iter();
         let mut worlds = worlds.into_iter();
         let mut out = vec![Self::with(worlds.next().expect("a frame has a moment").into(), fields.next().unwrap(), grid)];
         let mut fields: Vec<Field> = fields.collect();
-        let shared = fields.split_first_mut().and_then(|(first, rest)| {
-            let one = !rest.is_empty() && first.sweep(rest);
-            one.then(|| (Arc::new(Grid::new(first, grid)), first.bounds))
-        });
-        for (w, mut field) in worlds.zip(fields) {
-            out.push(match &shared {
+        let shared = if whole {
+            fields.split_first_mut().and_then(|(first, rest)| {
+                let one = !rest.is_empty() && first.sweep(rest);
+                one.then(|| (Arc::new(Grid::new(first, grid)), first.bounds))
+            })
+        } else {
+            Some((Arc::default(), None))
+        };
+        let rest: Vec<(World, Field)> = worlds.zip(fields).collect();
+        out.par_extend(rest.into_par_iter().map(|(w, mut field)| {
+            let grid = match &shared {
                 Some((g, bounds)) => {
-                    field.bounds = *bounds;
-                    Self::of(w.into(), Body { field, grid: g.clone() })
+                    field.bounds = bounds.or(field.bounds);
+                    g.clone()
                 }
-                None => Self::with(w.into(), field, grid),
-            });
-        }
+                None => Arc::new(Grid::new(&field, grid)),
+            };
+            Self::of(w.into(), Body { field, grid })
+        }));
         // the look must not change from moment to moment
         let (bounds, size) = (out[0].bounds, out[0].size);
         for s in &mut out {
@@ -160,7 +169,7 @@ impl Stage {
         }
         let (t, g) = ground?;
         let p = o + d * t;
-        Some(Dot { p, n: Vec3::Y, mat: Mat { color: g.color, rough: g.rough, metal: 0.0, glow: 0.0 }, id: GROUND, t })
+        Some(Dot { p, n: Vec3::Y, mat: Mat { color: g.color, rough: g.rough, metal: 0.0, glow: 0.0, clear: 0.0 }, id: GROUND, t })
     }
 
     /// What is seen at a dot of a picture: the item and the point on its surface.
@@ -255,7 +264,9 @@ impl Stage {
         }
     }
 
-    fn quick(&self, d: Vec3, dot: &Dot, seen: &Seen) -> Vec3 {
+    /// The light a point sends to the camera: from inside the surface, thrown back
+    /// at once, and how much the surface throws back of what comes head on.
+    fn quick(&self, d: Vec3, dot: &Dot, seen: &Seen) -> (Vec3, Vec3, f32) {
         let Dot { p, n, mat, .. } = dot;
         let v = -d;
         let open = seen.open;
@@ -272,15 +283,16 @@ impl Stage {
         let f = f0 + (Vec3::ONE - f0) * edge;
         let mirror = if r.y >= 0.0 { self.sky(r) } else { floor.lerp(self.sky(r), (1.0 + r.y * 4.0).max(0.0)) };
         let mirror = mirror.lerp(around / FILL, mat.rough);
-        out += f * mirror * FILL * open;
+        let mut shine = f * mirror * FILL * open;
         for (k, s) in seen.lights.iter().enumerate().filter(|(_, s)| **s > 0.0) {
             let (l, light, ..) = self.light(k, *p);
             let nl = n.dot(l);
             if nl > 0.0 {
-                out += (diffuse + gloss(*n, v, l, mat.rough, f0)) * light * nl * *s;
+                out += diffuse * light * nl * *s;
+                shine += gloss(*n, v, l, mat.rough, f0) * light * nl * *s;
             }
         }
-        out + mat.color * mat.glow
+        (out + mat.color * mat.glow, shine, f.max_element())
     }
 
     pub fn lens(&self, cam: &Camera, w: u32, h: u32) -> Lens {
@@ -290,28 +302,80 @@ impl Stage {
     /// What the ray through a point of the picture finds: solid shapes, ground or sky.
     pub fn solid(&self, lens: &Lens, cam: &Camera, x: f32, y: f32) -> film::Dot {
         let d = lens.ray(x, y);
-        self.colour(lens, d, self.hit(cam.from, d, 0.0, lens.cone), None)
+        self.colour(lens, cam, d, self.hit(cam.from, d, 0.0, lens.cone), None, 0)
     }
 
-    fn colour(&self, lens: &Lens, d: Vec3, hit: Option<Dot>, seen: Option<&Seen>) -> film::Dot {
-        match hit {
-            None => film::Dot { paint: film::encode(tone(self.sky(d))), depth: film::DEEP, light: Vec3::ZERO, id: NOTHING },
-            Some(dot) => {
-                let haze = self.haze(&dot);
-                let c = match seen {
-                    _ if haze >= 1.0 => Vec3::ZERO,
-                    Some(s) => self.quick(d, &dot, s),
-                    None => self.quick(d, &dot, &self.seen(&dot)),
-                };
-                let c = c.lerp(self.sky(Vec3::new(d.x, 0.0, d.z).normalize()), haze);
-                film::Dot {
-                    paint: film::encode(tone(c)),
-                    depth: dot.t * d.dot(lens.f),
-                    light: dot.mat.color * dot.mat.glow * (1.0 - haze),
-                    id: dot.id,
-                }
-            }
+    /// `layer`: how many clear things are in front.
+    fn colour(&self, lens: &Lens, cam: &Camera, d: Vec3, hit: Option<Dot>, seen: Option<&Seen>, layer: u32) -> film::Dot {
+        let Some(dot) = hit else {
+            return film::Dot { paint: film::encode(tone(self.sky(d))), depth: film::DEEP, id: NOTHING, ..film::Dot::EMPTY };
+        };
+        let haze = self.haze(&dot);
+        let (inside, shine, edge) = match seen {
+            _ if haze >= 1.0 => (Vec3::ZERO, Vec3::ZERO, 0.0),
+            Some(s) => self.quick(d, &dot, s),
+            None => self.quick(d, &dot, &self.seen(&dot)),
+        };
+        let clear = dot.mat.clear * (1.0 - dot.mat.metal) * (1.0 - edge) * (1.0 - haze);
+        let c = (inside + shine).lerp(self.sky(Vec3::new(d.x, 0.0, d.z).normalize()), haze);
+        let mut out = film::Dot {
+            paint: film::encode(tone(c)),
+            depth: dot.t * d.dot(lens.f),
+            light: dot.mat.color * dot.mat.glow * (1.0 - haze),
+            id: dot.id,
+            ..film::Dot::EMPTY
+        };
+        if clear > 0.004 {
+            // what it throws back stays, the rest gives way to what is behind
+            out.paint -= film::encode(tone(inside)) * clear;
+            self.behind(lens, cam, d, dot.p, dot.n, clear, &mut out, layer);
         }
+        out
+    }
+
+    /// Where a ray that meets a clear body at `p`, `depth` away from the camera,
+    /// goes on behind it, and how far aside. The body bends the view as a lens does,
+    /// by how thick it is there and how much its surface leans.
+    fn past(&self, lens: &Lens, d: Vec3, p: Vec3, n: Vec3, depth: f32) -> (Vec3, Vec3) {
+        let tiny = self.body.grid.cell * 1e-3;
+        // a ray stops up to half a dot before the surface
+        let dot = lens.cone * depth;
+        let leave = |from: Vec3| {
+            let mut t = dot / n.dot(-d).max(0.2) + tiny;
+            for _ in 0..64 {
+                let f = -self.body.dist(from + d * t);
+                if f < tiny {
+                    break;
+                }
+                t += f.max(tiny * 4.0);
+            }
+            t
+        };
+        let thick = leave(p);
+        let shift = (n - lens.f * n.dot(lens.f)) * (thick * -LENS);
+        // aside it may still be inside
+        let o = p + d * thick + shift;
+        (o + d * (leave(o) + dot), shift)
+    }
+
+    /// What the ray `d` from `o` hits, behind something clear.
+    fn next(&self, lens: &Lens, cam: &Camera, o: Vec3, d: Vec3) -> Option<Dot> {
+        // the way to it counts from the camera
+        self.hit(o, d, 0.0, lens.cone).map(|q| Dot { t: (q.p - cam.from).dot(lens.f) / d.dot(lens.f), ..q })
+    }
+
+    /// Add what shows through the clear body in `out`.
+    #[allow(clippy::too_many_arguments)]
+    fn behind(&self, lens: &Lens, cam: &Camera, d: Vec3, p: Vec3, n: Vec3, clear: f32, out: &mut film::Dot, layer: u32) {
+        let (o, shift) = self.past(lens, d, p, n, out.depth);
+        let next = if layer < 2 { self.next(lens, cam, o, d) } else { None };
+        out.body = out.paint;
+        out.clear = clear;
+        out.deep = next.as_ref().map_or(film::DEEP, |q| q.t * d.dot(lens.f));
+        out.off = Vec2::new(shift.dot(lens.r), -shift.dot(lens.u)) / (lens.cone * out.depth.max(1e-6));
+        let back = self.colour(lens, cam, d, next, None, layer + 1);
+        out.paint += back.paint * clear;
+        out.light += back.light * clear;
     }
 
     /// The whole picture, one ray a dot. Shadows change slowly from dot to dot:
@@ -320,7 +384,7 @@ impl Stage {
         let lens = Lens::new(cam, w, h);
         let ray = |i: usize| lens.ray((i as u32 % w) as f32 + 0.5, (i as u32 / w) as f32 + 0.5);
         if self.body.field.code.is_empty() && self.world.ground.is_none() {
-            return (0..(w * h) as usize).into_par_iter().with_min_len(4096).map(|i| self.colour(&lens, ray(i), None, None)).collect();
+            return (0..(w * h) as usize).into_par_iter().with_min_len(4096).map(|i| self.colour(&lens, cam, ray(i), None, None, 0)).collect();
         }
         // rays of a small square go through the empty space in front of the scene together
         const S: u32 = 8;
@@ -353,9 +417,9 @@ impl Stage {
             .with_min_len(128)
             .map(|i| {
                 let (x, y) = (i as u32 % w, i as u32 / w);
-                let Some(dot) = &hits[i] else { return self.colour(&lens, ray(i), None, None) };
+                let Some(dot) = &hits[i] else { return self.colour(&lens, cam, ray(i), None, None, 0) };
                 if far(dot) {
-                    return self.colour(&lens, ray(i), Some(*dot), Some(&Seen { open: 1.0, lights: [0.0; 9] }));
+                    return self.colour(&lens, cam, ray(i), Some(*dot), Some(&Seen { open: 1.0, lights: [0.0; 9] }), 0);
                 }
                 let (cx, cy) = (x / 2, y / 2);
                 let (ox, oy) = (x % 2, y % 2);
@@ -394,24 +458,64 @@ impl Stage {
                         seen = Some(mean);
                     }
                 }
-                self.colour(&lens, ray(i), Some(*dot), seen.as_ref())
+                self.colour(&lens, cam, ray(i), Some(*dot), seen.as_ref(), 0)
             })
             .collect()
     }
 
-    /// Only what is hit: the item, the point and the way to it.
-    pub fn touch(&self, cam: &Camera, lens: &Lens, x: f32, y: f32) -> Option<(u32, Vec3, f32)> {
-        let d = lens.ray(x, y);
+    /// Everything that dots `x0..x1`, `y0..y1` of the picture can meet; `wide` is an
+    /// earlier answer for a larger part.
+    pub fn beam(&self, cam: &Camera, lens: &Lens, (x0, y0, x1, y1): (u32, u32, u32, u32), wide: Option<&Beam>) -> Beam {
+        let f = &self.body.field;
+        if f.code.is_empty() {
+            return Beam::default();
+        }
+        let d = lens.ray((x0 + x1) as f32 * 0.5, (y0 + y1) as f32 * 0.5);
+        let far = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            .into_iter()
+            .map(|(x, y)| {
+                let c = lens.ray(x as f32, y as f32);
+                (c / c.dot(d).max(1e-3)).distance(d)
+            })
+            .fold(0.0, f32::max);
+        match wide {
+            Some(w) => w.narrow(f, cam.from, d, far),
+            None => Beam::new(f, &f.code, cam.from, d, far),
+        }
+    }
+
+    /// Only what is hit. `mid` is the ray in the middle of the beam.
+    pub fn touch<'b>(&self, cam: &Camera, lens: &Lens, beam: &'b Beam, mid: Vec3, d: Vec3) -> Option<Touch<'b>> {
         let ground = self.world.ground.and_then(|g| {
             let t = (g.y - cam.from.y) / d.y;
             (t > 0.0 && t.is_finite()).then_some(t)
         });
-        if !self.body.field.code.is_empty()
-            && let Some(h) = self.body.trace(cam.from, d, 0.0, ground.unwrap_or(f32::MAX), lens.cone)
-        {
-            return Some((self.body.surf(h.p).item, h.p, h.t * d.dot(lens.f)));
+        let f = &self.body.field;
+        if let Some((h, code)) = beam.trace(f, cam.from, d, 1.0 / d.dot(mid), ground.unwrap_or(f32::MAX), lens.cone) {
+            return Some(Touch { id: f.surf(code, h.p).item, p: h.p, t: h.t, code });
         }
-        ground.map(|t| (GROUND, cam.from + d * t, t * d.dot(lens.f)))
+        ground.map(|t| Touch { id: GROUND, p: cam.from + d * t, t, code: &[] })
+    }
+
+    /// The look of a point found by `touch`. What light reaches it is asked at
+    /// `then` of `other`, the same scene a little earlier.
+    pub fn show(&self, lens: &Lens, cam: &Camera, d: Vec3, q: &Touch, other: &Stage, then: Vec3) -> film::Dot {
+        let (f, cell) = (&self.body.field, other.body.grid.cell);
+        let mut dot = match self.world.ground {
+            Some(g) if q.id == GROUND => Dot { p: q.p, n: Vec3::Y, mat: Mat { color: g.color, rough: g.rough, metal: 0.0, glow: 0.0, clear: 0.0 }, id: GROUND, t: q.t },
+            _ => {
+                let e = (lens.cone * q.t * 0.7).max(cell * 0.01).min(cell * 0.08);
+                Dot { p: q.p, n: f.normal(q.code, q.p, e), mat: f.surf(q.code, q.p).mat, id: q.id, t: q.t }
+            }
+        };
+        dot.p = then;
+        // what is behind a clear thing is asked there too: only `other` has a grid
+        other.colour(lens, cam, d, Some(dot), None, 0)
+    }
+
+    /// A dot where there is nothing.
+    pub fn nothing(&self, lens: &Lens, cam: &Camera, d: Vec3) -> film::Dot {
+        self.colour(lens, cam, d, None, None, 0)
     }
 
     /// The quick picture. `aa` x `aa` rays for each dot.
@@ -428,6 +532,7 @@ impl Stage {
 
     pub fn fine_dots(&self, cam: &Camera, w: u32, h: u32, rays: u32, seed: u32) -> Vec<film::Dot> {
         let lens = Lens::new(cam, w, h);
+        let see_through = self.body.field.mats.iter().any(|m| m.clear > 0.0);
         #[derive(Clone, Copy)]
         struct Sample {
             light: Vec3,
@@ -454,7 +559,19 @@ impl Stage {
                         (shift.y + k as f32 * 0.569_840_3).fract(),
                     );
                     let d = lens.ray(x as f32 + off.x, y as f32 + off.y);
-                    let Some(dot) = self.hit(cam.from, d, 0.0, lens.cone) else {
+                    let mut hit = self.hit(cam.from, d, 0.0, lens.cone);
+                    for deep in 0..4 {
+                        // some of the rays go through what is clear, as evenly as they can
+                        let Some(q) = hit.as_ref().filter(|q| q.mat.clear > 0.0) else { break };
+                        let edge = 0.04 + 0.96 * (1.0 - q.n.dot(-d).clamp(0.0, 1.0)).powi(5) * (1.0 - q.mat.rough);
+                        let dice = if deep == 0 { (shift.x * 7.3 + k as f32 * 0.618_034).fract() } else { rng.next() };
+                        if dice >= q.mat.clear * (1.0 - q.mat.metal) * (1.0 - edge) {
+                            break;
+                        }
+                        let (o, _) = self.past(&lens, d, q.p, q.n, q.t * d.dot(lens.f));
+                        hit = self.next(&lens, cam, o, d);
+                    }
+                    let Some(dot) = hit else {
                         s.direct += self.sky(d);
                         s.color += Vec3::ONE;
                         s.t += 1e5;
@@ -531,11 +648,21 @@ impl Stage {
         }
         buf.par_iter()
             .enumerate()
-            .map(|(i, s)| film::Dot {
-                paint: film::encode(tone(s.light * (s.color + 0.02) + s.direct)),
-                depth: if s.id == NOTHING { film::DEEP } else { s.t * lens.ray((i as u32 % w) as f32 + 0.5, (i as u32 / w) as f32 + 0.5).dot(lens.f) },
-                light: s.glow,
-                id: s.id,
+            .map(|(i, s)| {
+                let (x, y) = ((i as u32 % w) as f32 + 0.5, (i as u32 / w) as f32 + 0.5);
+                let dot = film::Dot {
+                    paint: film::encode(tone(s.light * (s.color + 0.02) + s.direct)),
+                    depth: if s.id == NOTHING { film::DEEP } else { s.t * lens.ray(x, y).dot(lens.f) },
+                    light: s.glow,
+                    id: s.id,
+                    ..film::Dot::EMPTY
+                };
+                if !see_through {
+                    return dot;
+                }
+                // flat things behind something clear are laid over later: say where it is
+                let q = self.solid(&lens, cam, x, y);
+                if q.clear > 0.0 { film::Dot { paint: dot.paint, light: dot.light, ..q } } else { dot }
             })
             .collect()
     }
@@ -629,6 +756,14 @@ impl Stage {
         }
         out
     }
+}
+
+/// What a ray found: the item, the point, how far, and the program that is exact there.
+pub struct Touch<'b> {
+    pub id: u32,
+    pub p: Vec3,
+    pub t: f32,
+    code: &'b [u32],
 }
 
 /// How finely to cut space for a scene. A crowded one is worth more cells: the

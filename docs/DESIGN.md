@@ -49,9 +49,37 @@ drawing, and meshes for other programs are a by-product.
    pruning", [Barbier and others, 2025](https://diglib.eg.org/handle/10.1111/cgf70057)). A scene of a few
    hundred shapes comes down to a handful per box, in 5 to 60 ms on four cores.
 4. Rays walk through the boxes: empty ones are skipped, others run their program.
+   Boxes far from a crowd of small things keep a distance and a slope instead of
+   a long program.
+5. Flat things (`sheet`) are laid over the solids from the farthest to the nearest,
+   in the numbers of a picture file, as picture editors do it.
+6. `film` bends the whole picture (shake, shock, ripple), adds the moments of an open
+   shutter up as light, then the halo and a grain finer than one step.
 
-The same boxes and programs go to the graphics card, so the window and the
-pictures agree dot by dot, and nothing is compiled when the scene changes.
+The same boxes, programs and sheets go to the graphics card, so the window, clips
+and pictures agree dot by dot, and nothing is compiled when the scene changes.
+
+### Several moments in one frame
+
+Blur of motion is honest: a frame is up to 16 moments added up. The card draws
+each in full. The processor saves work where nobody can see it: what stays still
+is drawn once, solids are asked again only along edges and where they move, by
+narrow beams of rays that prune the program for themselves, and the light on them
+comes from the first moment.
+
+### Clear things
+
+A clear solid is drawn in two parts: its own light, and what is behind it. The ray
+leaves the body a little aside, by how thick the body is there and how much its
+surface leans, and goes on; flat things in between are looked up from the same place
+aside. That is a lens in one step rather than real refraction, and it costs one more
+ray only where something is clear.
+
+### Pictures
+
+Real photographs in an ad are worth more than modelled food. So pictures are not
+textures on solids but things of their own: flat, with transparency, shadow, a
+band of light. In a `screen` scene one unit is one dot and they come out exactly.
 
 ### Details worth knowing
 
@@ -84,7 +112,7 @@ way out. In the first trial an agent that had never seen the engine built
 What lepka does better today: from words to a moving character in minutes, one
 short file, no rigging, one 16 MB program that needs no screen.
 
-What Blender does and lepka does not: transparency and volumes, image textures,
-hair, cloth, fluids, physics, modelling by hand in detail, import and export of
-nearly everything, compositing and video editing, rendering on the graphics card,
-and a quarter of a century of polish.
+What Blender does and lepka does not: true refraction and real volumes, images
+on curved surfaces, hair, cloth, fluids, physics, sharpness in depth, modelling by
+hand in detail, import and export of nearly everything, video editing, and a
+quarter of a century of polish.

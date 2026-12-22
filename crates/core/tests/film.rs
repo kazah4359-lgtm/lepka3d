@@ -1,0 +1,105 @@
+//! Finished frames: flat things, halo, motion.
+
+use lepka_core::film::{self, Moment};
+use lepka_core::render::{Picture, Stage};
+use lepka_core::shelf::Image;
+use lepka_core::world::World;
+use lepka_core::Scene;
+use std::collections::HashMap;
+
+fn world(src: &str, t: f64) -> World {
+    let s = Scene::parse(src).unwrap_or_else(|d| panic!("{}", d.show("test", src)));
+    // every dot of it has its own colour
+    let rgba: Vec<u8> = (0..64 * 48u32).flat_map(|i| [(i % 64 * 4) as u8, (i / 64 * 5) as u8, 90, 255]).collect();
+    s.shelf.put("ramp.png", Image::new(64, 48, &rgba));
+    s.at(t, &HashMap::new()).unwrap_or_else(|d| panic!("{}", d.show("test", src)))
+}
+
+fn draw(worlds: Vec<World>, (w, h): (u32, u32), rays: u32) -> Picture {
+    let stages = Stage::moments(worlds, 32, false);
+    let cam = stages[0].camera(w as f32 / h as f32);
+    let moments: Vec<Moment> = stages.iter().map(|stage| Moment { stage, cam }).collect();
+    film::frame(&moments, w, h, rays, 0)
+}
+
+fn at(p: &Picture, x: u32, y: u32) -> [i32; 3] {
+    p.rgb[(y * p.w + x) as usize].map(i32::from)
+}
+
+/// On a screen a picture comes out dot for dot, whatever else is around.
+#[test]
+fn pictures_keep_their_dots() {
+    let p = draw(vec![world("screen(100, 80) picture(\"ramp.png\") at (50, 40, 0) ball(5) at (95, 75, 0)", 0.0)], (100, 80), 4);
+    for (x, y) in [(18, 16), (40, 30), (81, 63), (50, 20)] {
+        let want = [(x as i32 - 18) * 4, (y as i32 - 16) * 5, 90];
+        let got = at(&p, x, y);
+        assert!((0..3).all(|k| (got[k] - want[k]).abs() <= 1), "at {x}, {y}: {got:?} and not {want:?}");
+    }
+}
+
+/// What glows has light around it, and nothing else changes.
+#[test]
+fn halo_is_only_around_light() {
+    let src = |glow: f32, halo: f32| format!("screen(120, 120) sky(#000, #000) sun((0, 0, 1), #fff, 0) halo({halo}) ball(15) at (60, 60, 0) color #fa4 glow {glow}");
+    let p = |glow, halo| draw(vec![world(&src(glow, halo), 0.0)], (120, 120), 1);
+    let (dark, lit, off) = (p(0.0, 1.0), p(2.0, 1.0), p(2.0, 0.0));
+    assert!(at(&lit, 60, 36)[0] > at(&off, 60, 36)[0] + 10, "no halo: {:?}", at(&lit, 60, 36));
+    assert!(at(&lit, 60, 36)[0] > at(&lit, 60, 6)[0], "the halo does not die down");
+    assert_eq!(dark.rgb, p(0.0, 0.0).rgb, "a halo without any light");
+}
+
+/// A frame of moving things is the same as all its moments drawn in full and added
+/// up, though most of it is drawn only once.
+#[test]
+fn shortcuts_of_motion_do_not_show() {
+    let src = "screen(200, 160) length(1) sky(#345, #123) halo(0) shake((200 * t, 0))
+        for i in 0..40 { card(9, 9) at (i % 10 * 20 + 10 + 4 * t, int(i / 10) * 40 + 20, 0) color #a33 }
+        light(70) at (60, 100, 0) color #fa5 opacity 0.3 + 5 * t
+        picture(\"ramp.png\") at (50 + 900 * t, 80, 5) opacity 0.9
+        clay(5) { ball(16) at (140, 40 + 800 * t, 10) color #3cf ball(12) at (160, 40 + 600 * t, 10) color #fc3 }
+        box(22, 22, 22) at (150, 120, 20) turn (20, 30, 400 * t) color #c4a
+        for i in 0..60 { ball(1.5) at (70 + 500 * t * rand(i), 40 + 30 * rand(i, 1), 10) color #fff }
+        if t > 0.007 { ball(8) at (30, 30, 10) color #0f0 }";
+    let n = 8;
+    let worlds = || (0..n).map(|k| world(src, k as f64 * 0.002)).collect::<Vec<_>>();
+    let quick = draw(worlds(), (200, 160), 1);
+    let mut sum = vec![[0.0f32; 3]; 200 * 160];
+    for (k, w) in worlds().into_iter().enumerate() {
+        // the rays of moment k go through the same place inside a dot
+        let stage = Stage::new(w, 32);
+        let cam = stage.camera(1.25);
+        let one = film::whole(&Moment { stage: &stage, cam }, 200, 160, k as u32);
+        for (s, c) in sum.iter_mut().zip(&one) {
+            for i in 0..3 {
+                s[i] += c[i] / n as f32;
+            }
+        }
+    }
+    let mut far = 0;
+    let mut all = 0.0;
+    for (a, b) in quick.rgb.iter().zip(&sum) {
+        let b = film::encode((*b).into()) * 255.0;
+        let d = (0..3).map(|k| (a[k] as f32 - b[k]).abs()).fold(0.0, f32::max);
+        far += usize::from(d > 14.0);
+        all += d;
+    }
+    assert!(all / 32000.0 < 1.5, "{} steps apart on average", all / 32000.0);
+    assert!(far < 640, "{far} dots of 32000 are off");
+}
+
+/// What stands behind a clear body shows through, bent; a body that is not clear hides it.
+#[test]
+fn clear_things_show_what_is_behind() {
+    let src = |clear: f32| format!("screen(160, 120) sky(#fff, #fff) card(8, 120) at (92, 60, 0) color #000 ball(12) at (60, 60, 10) color #0a0 ball(40) at (80, 60, 60) color mat(#fff, rough=0.05, clear={clear})");
+    let p = |clear| draw(vec![world(&src(clear), 0.0)], (160, 120), 4);
+    let (glass, stone) = (p(0.95), p(0.0));
+    // rows cross a black line and a green ball
+    let dark = |p: &Picture, y: u32| (45..116).filter(|x| at(p, *x, y).iter().sum::<i32>() < 200).collect::<Vec<_>>();
+    assert!(dark(&stone, 60).is_empty(), "stone is see-through");
+    let middle = dark(&glass, 60);
+    assert!(!middle.is_empty(), "nothing shows through glass");
+    let near = |l: &[u32]| l.iter().map(|x| *x as f32).sum::<f32>() / l.len() as f32;
+    assert!((near(&middle) - 92.0).abs() > 2.0, "the line is not bent: {}", near(&middle));
+    let green = (45..90).filter(|x| { let c = at(&glass, *x, 60); c[1] > c[0] + 30 && c[1] > c[2] + 30 }).count();
+    assert!(green > 8, "the ball behind is not seen");
+}
