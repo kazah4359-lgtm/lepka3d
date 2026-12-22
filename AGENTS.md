@@ -59,7 +59,8 @@ crates/core/src        the engine, no window and no graphics card
                        Grid: a shortened program for every small box of space
   render               solids: `solids` (same formulas as the shader), `fine_dots` (path tracing)
   sheet                flat things: pictures, smoke, light; each is a `Sheet` with a rule for its dots
-  shelf                the .png files of a scene, in many sizes, with blurred outlines for shadows
+  shelf                the .png files of a scene, in many sizes, with blurred outlines for shadows;
+                       also our own `assets/steam.png`, made by `examples/bake_steam.rs`
   film                 a finished frame: moments (motion blur), solids, sheets, warp, halo, grain
   mesh                 dual contouring; .glb .obj .stl
   look                 the report in words and the sheet of pictures
@@ -76,7 +77,7 @@ crates/app/src         the program `lepka`: commands, clips
 docs/LANGUAGE.md       the language; `lepka guide` prints it, agents learn from it
 docs/DESIGN.md         why it is built this way
 .claude/skills/lepka   how to use the engine; `lepka new` copies it next to a scene
-examples               scenes; a test keeps them free of remarks
+examples               scenes; a test keeps them free of remarks (not `kit`, those are turned into pictures)
 ```
 
 ## Things that must stay true
@@ -132,37 +133,34 @@ examples               scenes; a test keeps them free of remarks
 
 Take one, top ones first. Each is done when its check passes.
 
-1. **Clips with nothing behind them.** `lepka movie --clear`: ProRes 4444 `.mov` or a
-   folder of pictures with a see-through background, to be laid over other video.
-   Halo and steam must keep their softness. Check: laid over a colour, the clip
-   equals the scene drawn on that colour.
-2. **Letters of a brand.** `word("...", font="brand.ttf")` and flat text from the
+1. **Letters of a brand.** `word("...", font="brand.ttf")` and flat text from the
    same file, for adverts that have a style book. Check: a letter's outline equals
    the font's to a hundredth of its height.
-3. **Sharpness in depth.** `camera(..., focus=point, blur=0.02)`: things nearer or
+2. **Sharpness in depth.** `camera(..., focus=point, blur=0.02)`: things nearer or
    farther than the point get soft, in `film.rs` and `frame.wgsl`. Check: a new test
    shows a soft edge on a near ball and a sharp one in focus; the card matches.
-4. **Grab flat things in the window.** Click and drag pictures as solids are dragged
+   Until then `blur` does it for pictures by hand.
+3. **Grab flat things in the window.** Click and drag pictures as solids are dragged
    now. Check: a test in `language.rs` for the text, a picture of the window.
-5. **Sound in clips.** `lepka movie --sound music.mp3`, and a variable `beat`
+4. **Sound in clips.** `lepka movie --sound music.mp3`, and a variable `beat`
    from `tempo(120)`. Check: ffprobe finds both streams of equal length; `beat`
    is in the guide and used in `pelmen`.
-6. **Turn and resize by mouse.** Handles around the selected part that write
+5. **Turn and resize by mouse.** Handles around the selected part that write
    `turn` and `size` through `edit.rs`. Check: tests in `language.rs` for the
    text, a picture of the window in the pull request.
-7. **Parts in other files.** `use "hands.lepka"` brings its `shape`s in; the
+6. **Parts in other files.** `use "hands.lepka"` brings its `shape`s in; the
    window watches both files. Check: errors point into the right file.
-8. **A box of ready parts** written in the language itself: hands with fingers,
+7. **A box of ready parts** written in the language itself: hands with fingers,
    shoes, eyes that blink, a mouth for talking, a two-legged walk. Check: a
    character of twenty lines built from them, with a clean report.
-9. **Do feet slide?** The report notices a part that touches the ground and
+8. **Do feet slide?** The report notices a part that touches the ground and
    moves along it. Check: silent for `walk`, speaks when `stride` in the ground's
    motion is changed.
-10. **Lighter meshes.** `lepka mesh --tris 20000` by merging edges where the
+9. **Lighter meshes.** `lepka mesh --tris 20000` by merging edges where the
    surface is flat. Check: the mesh stays closed, the volume changes by less
    than one percent.
-11. **A page for the phone.** `lepka page cat.lepka` writes one HTML file that
+10. **A page for the phone.** `lepka page cat.lepka` writes one HTML file that
     plays the scene in a browser (the core in WebAssembly, the shader in WebGPU).
     Check: it opens in a headless browser and its picture matches `draft`.
-12. **Open other people's models** as something to stand next to: read `.glb`
+11. **Open other people's models** as something to stand next to: read `.glb`
     and turn it into distances on a grid. Check: a cube read back equals `box`.

@@ -157,6 +157,9 @@ impl Stage {
     /// What is seen where there is nothing, as a picture file has it.
     fn empty(&self, lens: &Lens, d: Vec3) -> Vec3 {
         let w = &*self.world;
+        if let Some(v) = w.finish.bare {
+            return Vec3::splat(v);
+        }
         if !w.backdrop() {
             return film::encode(tone(self.sky(d)));
         }
@@ -599,7 +602,7 @@ impl Stage {
                         hit = self.next(&lens, cam, o, d);
                     }
                     let Some(dot) = hit else {
-                        if self.world.backdrop() {
+                        if self.world.backdrop() || self.world.finish.bare.is_some() {
                             // it keeps its colour, whatever the light
                             s.bare += film::decode(self.empty(&lens, d));
                             s.missed += 1.0;
@@ -908,6 +911,18 @@ pub fn luma(c: Vec3) -> f32 {
     c.dot(Vec3::new(0.2126, 0.7152, 0.0722))
 }
 
+fn png_of(data: &[u8], w: u32, h: u32, color: png::ColorType) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut e = png::Encoder::new(&mut out, w, h);
+    e.set_color(color);
+    e.set_depth(png::BitDepth::Eight);
+    e.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+    let mut w = e.write_header().expect("a picture has a size");
+    w.write_image_data(data).expect("writing to memory cannot fail");
+    w.finish().expect("writing to memory cannot fail");
+    out
+}
+
 /// Squeeze bright light into what a screen can show and keep colours as they
 /// are named in the scene (the Khronos "neutral" curve).
 pub fn tone(c: Vec3) -> Vec3 {
@@ -938,15 +953,29 @@ impl Picture {
     }
 
     pub fn png(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut e = png::Encoder::new(&mut out, self.w, self.h);
-        e.set_color(png::ColorType::Rgb);
-        e.set_depth(png::BitDepth::Eight);
-        e.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-        let mut w = e.write_header().expect("a picture has a size");
-        w.write_image_data(self.rgb.as_flattened()).expect("writing to memory cannot fail");
-        w.finish().expect("writing to memory cannot fail");
-        out
+        png_of(self.rgb.as_flattened(), self.w, self.h, png::ColorType::Rgb)
+    }
+
+    pub fn png_clear(rgba: &[[u8; 4]], w: u32, h: u32) -> Vec<u8> {
+        png_of(rgba.as_flattened(), w, h, png::ColorType::Rgba)
+    }
+
+    /// This picture was drawn on black, `white` is the same one on white: together
+    /// they tell what is see-through. Laid over black or white the result is exact.
+    pub fn cut_out(&self, white: &Picture) -> Vec<[u8; 4]> {
+        self.rgb
+            .iter()
+            .zip(&white.rgb)
+            .map(|(b, w)| {
+                let through = (0..3).map(|k| w[k].saturating_sub(b[k])).min().unwrap();
+                let solid = 255 - through;
+                if solid == 0 {
+                    return [0; 4];
+                }
+                let c = b.map(|v| ((v as u32 * 255 + solid as u32 / 2) / solid as u32).min(255) as u8);
+                [c[0], c[1], c[2], solid]
+            })
+            .collect()
     }
 
     pub fn put(&mut self, x: u32, y: u32, p: &Picture) {

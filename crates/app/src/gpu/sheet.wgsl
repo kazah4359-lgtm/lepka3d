@@ -87,6 +87,37 @@ fn picture(head: u32, soft: bool, at: vec2f, l: f32) -> vec4f {
     return mix(a, level(head, soft, u32(k) + 1u, at), l - k);
 }
 
+// Weights of a cubic B-spline.
+fn smooth_weights(f: vec2f) -> array<vec2f, 4> {
+    let f2 = f * f;
+    let f3 = f2 * f;
+    return array((1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0, (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0, (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0, f3 / 6.0);
+}
+
+fn dim_level(head: u32, k: u32, at: vec2f) -> vec4f {
+    let h = images[head];
+    let n = min(k, h.z - 1u);
+    let l = images[head + 1u + n];
+    let q = at * vec2f(h.xy) / exp2(f32(n)) - 0.5;
+    let i = floor(q);
+    let f = q - i;
+    let w = smooth_weights(f);
+    var out = vec4f(0.0);
+    for (var k = 0; k < 16; k++) {
+        let c = vec2i(i) + vec2i(k & 3, k >> 2u) - 1;
+        if all(c >= vec2i(0)) && all(c < vec2i(l.yz)) { out += one(l, c.x, c.y) * w[k & 3].x * w[k >> 2u].y; }
+    }
+    return out;
+}
+
+// Without anything sharp in it: beyond its edge a picture is clear.
+fn dimmed(head: u32, at: vec2f, l: f32) -> vec4f {
+    let k = floor(l);
+    let a = dim_level(head, u32(k), at);
+    if l - k < 0.004 { return a; }
+    return mix(a, dim_level(head, u32(k) + 1u, at), l - k);
+}
+
 // ------------------------------------------------------------ smoke and steam
 
 fn cloud(p: vec2f, seed: f32) -> f32 {
@@ -99,51 +130,32 @@ fn cloud(p: vec2f, seed: f32) -> f32 {
     return k * k * (3.0 - 2.0 * k) * rim * clamp(0.82 + 0.18 * n, 0.0, 1.0);
 }
 
-fn wrap(a: i32, n: i32) -> i32 {
-    return ((a % n) + n) % n;
-}
+// How the steam lies in its picture: width, height, columns, moments.
+const STEAM = vec4i(144, 184, 6, 96);
 
-fn round_noise(p: vec3f, ry: i32, rz: i32) -> f32 {
-    let i = vec3i(floor(p));
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let y0 = wrap(i.y, ry);
-    let y1 = wrap(i.y + 1, ry);
-    let z0 = wrap(i.z, rz);
-    let z1 = wrap(i.z + 1, rz);
-    let a = mix(lattice(vec3i(i.x, y0, z0)), lattice(vec3i(i.x + 1, y0, z0)), u.x);
-    let b = mix(lattice(vec3i(i.x, y1, z0)), lattice(vec3i(i.x + 1, y1, z0)), u.x);
-    let c = mix(lattice(vec3i(i.x, y0, z1)), lattice(vec3i(i.x + 1, y0, z1)), u.x);
-    let d = mix(lattice(vec3i(i.x, y1, z1)), lattice(vec3i(i.x + 1, y1, z1)), u.x);
-    return mix(mix(a, b, u.y), mix(c, d, u.y), u.z);
-}
-
-fn ridge(v: f32) -> f32 {
-    let k = 1.0 - abs(v);
-    return k * k * k;
-}
-
-fn fade(v: f32) -> f32 {
-    let k = clamp(v, 0.0, 1.0);
-    return k * k * (3.0 - 2.0 * k);
-}
-
-fn steam(x: f32, y: f32, tall: f32, phase: f32, seed: f32) -> f32 {
-    if y < 0.0 || y >= 1.0 { return 0.0; }
-    let shift = seed * 13.7;
-    let up = y * tall * 1.3 - phase * 8.0;
-    let z = phase * 4.0;
-    let sway = 0.30 * y * round_noise(vec3f(shift, up * 0.5, z), 4, 4);
-    let wide = 0.30 + 0.60 * y;
-    let q = (x - sway) / wide;
-    let side = 1.0 - q * q;
-    if side <= 0.0 { return 0.0; }
-    let p = vec3f(q * 1.5 + shift, up, z);
-    let bent = p + vec3f(0.75 * round_noise(p + vec3f(31.0, 0.0, 0.0), 8, 4), 0.35 * round_noise(p + vec3f(57.0, 0.0, 0.0), 8, 4), 0.0);
-    let a = ridge(round_noise(bent, 8, 4) * 1.5);
-    let b = ridge(round_noise(vec3f(bent.x * 2.0 + 9.0, bent.y * 2.0, bent.z), 16, 4) * 1.4);
-    let n = (a * 0.72 + b * 0.28 + 0.10) * (0.55 + 0.75 * a);
-    return clamp(n * side * sqrt(side) * fade(min(y / 0.18, 1.0)) * fade((1.0 - y) / 0.65), 0.0, 1.0);
+fn steam(head: u32, o: vec2f, phase: f32, seed: f32) -> f32 {
+    if any(o < vec2f(0.0)) || any(o >= vec2f(1.0)) { return 0.0; }
+    let half_ = abs(seed * 0.5);
+    let x = select(o.x, 1.0 - o.x, half_ - floor(half_) >= 0.5);
+    let turn = phase + seed * 0.381966;
+    let t = (turn - floor(turn)) * f32(STEAM.w);
+    let a = i32(t) % STEAM.w;
+    let k = t - floor(t);
+    let b = (a + 1) % STEAM.w;
+    let start = images[head + 1u].xy;
+    let p = vec2f(x, o.y) * vec2f(STEAM.xy) - 0.5;
+    let i = floor(p);
+    let f = p - i;
+    let w = smooth_weights(f);
+    var out = 0.0;
+    for (var n = 0; n < 16; n++) {
+        let q = vec2i(i) + vec2i(n & 3, n >> 2u) - 1;
+        if any(q < vec2i(0)) || any(q >= STEAM.xy) { continue; }
+        let one_ = dots[start.x + u32((a / 4) / STEAM.z * STEAM.y + q.y) * start.y + u32((a / 4) % STEAM.z * STEAM.x + q.x)];
+        let two = dots[start.x + u32((b / 4) / STEAM.z * STEAM.y + q.y) * start.y + u32((b / 4) % STEAM.z * STEAM.x + q.x)];
+        out += mix(unpack4x8unorm(one_)[a % 4], unpack4x8unorm(two)[b % 4], k) * w[n & 3].x * w[n >> 2u].y;
+    }
+    return out;
 }
 
 // -------------------------------------------------------------- what a dot is
@@ -179,9 +191,13 @@ fn look(i: u32, x: f32, y: f32, far: f32) -> Film {
     let cut_ = select(0.0, 1.0, far > depth);
     switch (*s).kind {
         case 0u: {
-            let cover = edge(h.x - abs(u), (*s).pitch.x) * edge(h.y - abs(v), (*s).pitch.y) * cut_ * solid;
+            let dim = (*s).seed > 0.0;
+            var cover = cut_ * solid;
+            if !dim { cover *= edge(h.x - abs(u), (*s).pitch.x) * edge(h.y - abs(v), (*s).pitch.y); }
             if cover <= 0.0 { return clear; }
-            var c = picture((*s).tex, false, vec2f((u / h.x + 1.0) * 0.5, (1.0 - v / h.y) * 0.5), (*s).level);
+            let o = vec2f((u / h.x + 1.0) * 0.5, (1.0 - v / h.y) * 0.5);
+            var c = vec4f(0.0);
+            if dim { c = dimmed((*s).tex, o, (*s).level); } else { c = picture((*s).tex, false, o, (*s).level); }
             let shine = (*s).shine;
             if shine.z > 0.0 && c.w > 0.0 {
                 let w = max(shine.y, 1e-4);
@@ -217,7 +233,7 @@ fn look(i: u32, x: f32, y: f32, far: f32) -> Film {
             return Film(vec4f(min(color * lit, vec3f(1.0)) * solid, solid), glow);
         }
         case 3u: {
-            solid *= steam(u / h.x, v / h.y * 0.5 + 0.5, h.y / h.x, p, (*s).seed) * soft_cut(far, depth, h.x * 0.5);
+            solid *= steam((*s).tex, vec2f((u / h.x + 1.0) * 0.5, (1.0 - v / h.y) * 0.5), p, (*s).seed) * soft_cut(far, depth, h.x * 0.5);
             return Film(vec4f(color * solid, solid), glow);
         }
         case 4u: {

@@ -4,7 +4,7 @@
 use crate::tr;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 #[derive(Clone, Copy, Debug)]
@@ -77,6 +77,25 @@ impl Image {
         out.levels = levels;
         out.soft = soft;
         out
+    }
+
+    /// Numbers for the shaders rather than colours: one size, four bytes a dot as they are.
+    pub fn raw(w: u32, h: u32, rgba: &[u8]) -> Image {
+        let dots = rgba.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
+        Image { w, h, dots, levels: vec![Level { start: 0, w, h }], soft: Vec::new() }
+    }
+
+    /// The steam worked out by `examples/bake_steam.rs`.
+    pub fn steam() -> Arc<Image> {
+        static STEAM: OnceLock<Arc<Image>> = OnceLock::new();
+        STEAM
+            .get_or_init(|| {
+                let mut r = png::Decoder::new(std::io::Cursor::new(include_bytes!("../assets/steam.png"))).read_info().expect("the steam is a picture");
+                let mut buf = vec![0; r.output_buffer_size().unwrap_or(0)];
+                let i = r.next_frame(&mut buf).expect("the steam is whole");
+                Arc::new(Image::raw(i.width, i.height, &buf[..i.buffer_size()]))
+            })
+            .clone()
     }
 
     pub fn png(data: &[u8]) -> Result<Image, String> {
@@ -168,6 +187,17 @@ impl Shelf {
         let r = self.read(&path, name).map(Arc::new);
         seen.insert(name.into(), (time, r.clone()));
         r
+    }
+
+    /// The pictures in a folder in the order of their names, as paths from the scene.
+    pub fn folder(&self, name: &str) -> Result<Vec<String>, String> {
+        let list = std::fs::read_dir(self.dir.join(name)).map_err(|_| tr!("такой папки рядом со сценой нет", "there is no such folder next to the scene"))?;
+        let mut out: Vec<String> = list.flatten().map(|f| f.file_name().to_string_lossy().to_string()).filter(|f| f.ends_with(".png")).collect();
+        out.sort();
+        if out.is_empty() {
+            return Err(tr!("в этой папке нет картинок .png", "there are no .png pictures in this folder"));
+        }
+        Ok(out.into_iter().map(|f| format!("{}/{f}", name.trim_end_matches('/'))).collect())
     }
 
     /// Put a picture on the shelf without a file.

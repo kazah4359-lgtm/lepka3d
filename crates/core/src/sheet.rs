@@ -176,6 +176,7 @@ impl Build<'_> {
         }
         let mut half = f.half;
         let mut level = 0.0;
+        let mut dim = 0.0f32;
         let mut p = f.p;
         if f.kind == FlatKind::Shade {
             // a level is blurred by its own amount and has a margin around the outline
@@ -185,6 +186,12 @@ impl Build<'_> {
             let more = MARGIN as f32 * level.ceil().exp2() / per;
             half += Vec2::splat(more);
             p = 0.0;
+        } else if f.kind == FlatKind::Picture && f.seed > 0.0 {
+            // a smaller size of the picture, drawn smoothly, is a blurred one
+            let img = &self.world.pictures[f.tex as usize];
+            let per = img.w as f32 / (2.0 * f.half.x);
+            dim = (f.seed * per / BLUR).max(1.0).log2().min(img.levels.len() as f32 - 1.0);
+            half += Vec2::splat(2.5 * dim.ceil().exp2() / per);
         } else if f.kind == FlatKind::Card && f.seed > 0.0 {
             half += Vec2::splat(f.seed * 2.5);
         }
@@ -222,6 +229,9 @@ impl Build<'_> {
             let per = (pitch[0] * img.w as f32 / (2.0 * f.half.x)).max(pitch[1] * img.h as f32 / (2.0 * f.half.y));
             // a little sharper than the rule says: motion blurs enough
             level = (per * 0.8).max(1.0).log2().min(img.levels.len() as f32 - 1.0);
+            if f.seed > 0.0 {
+                level = level.max(dim);
+            }
         }
         self.out.push((
             o.z,
@@ -270,12 +280,14 @@ pub fn look(s: &Sheet, images: &[&Image], x: f32, y: f32, far: f32) -> Film {
     let cut = f32::from(far > depth);
     match s.kind {
         0 => {
-            let cover = edge(hx - u.abs(), s.pitch[0]) * edge(hy - v.abs(), s.pitch[1]) * cut * solid;
+            let dim = s.seed > 0.0;
+            let cover = if dim { cut * solid } else { edge(hx - u.abs(), s.pitch[0]) * edge(hy - v.abs(), s.pitch[1]) * cut * solid };
             if cover <= 0.0 {
                 return CLEAR;
             }
             let img = images[s.tex as usize];
-            let mut c = picture(img, &img.levels, 0.0, (u / hx + 1.0) * 0.5, (1.0 - v / hy) * 0.5, s.level);
+            let (x, y) = ((u / hx + 1.0) * 0.5, (1.0 - v / hy) * 0.5);
+            let mut c = if dim { dimmed(img, x, y, s.level) } else { picture(img, &img.levels, 0.0, x, y, s.level) };
             if s.shine[2] > 0.0 && c.w > 0.0 {
                 // the band leans, a narrow one runs behind the wide one; dark places stay dark
                 let at = (u + v * 0.45) / hx * 0.5 + 0.5;
@@ -316,7 +328,7 @@ pub fn look(s: &Sheet, images: &[&Image], x: f32, y: f32, far: f32) -> Film {
             Film { c: ((color * lit).min(Vec3::ONE) * solid).extend(solid), light: s.glow }
         }
         3 => {
-            solid *= steam(u / hx, v / hy * 0.5 + 0.5, hy / hx, s.p, s.seed) * soft_cut(far, depth, hx * 0.5);
+            solid *= steam(images[s.tex as usize], (u / hx + 1.0) * 0.5, (1.0 - v / hy) * 0.5, s.p, s.seed) * soft_cut(far, depth, hx * 0.5);
             Film { c: (color * solid).extend(solid), light: s.glow }
         }
         4 => {
@@ -374,6 +386,40 @@ fn picture(img: &Image, levels: &[Level], margin: f32, x: f32, y: f32, level: f3
     if f < 0.004 { a } else { a.lerp(at(k as usize + 1), f) }
 }
 
+/// How far one step of a picture is blurred by `dimmed`, in dots of that size.
+const BLUR: f32 = 0.645;
+
+/// The same without anything sharp in it: beyond its edge a picture is clear.
+fn dimmed(img: &Image, x: f32, y: f32, level: f32) -> Vec4 {
+    let at = |k: usize| {
+        let k = k.min(img.levels.len() - 1);
+        let l = &img.levels[k];
+        let scale = (k as f32).exp2();
+        let (x, y) = (x * img.w as f32 / scale - 0.5, y * img.h as f32 / scale - 0.5);
+        let (ix, iy) = (x.floor(), y.floor());
+        let (wx, wy) = (smooth_weights(x - ix), smooth_weights(y - iy));
+        let mut out = Vec4::ZERO;
+        for (j, wy) in wy.iter().enumerate() {
+            for (i, wx) in wx.iter().enumerate() {
+                let (qx, qy) = (ix as i32 + i as i32 - 1, iy as i32 + j as i32 - 1);
+                if qx >= 0 && qy >= 0 && qx < l.w as i32 && qy < l.h as i32 {
+                    out += dot(img, l, qx, qy) * (wx * wy);
+                }
+            }
+        }
+        out
+    };
+    let k = level.floor();
+    let a = at(k as usize);
+    if level - k < 0.004 { a } else { a.lerp(at(k as usize + 1), level - k) }
+}
+
+/// Weights of a cubic B-spline.
+fn smooth_weights(t: f32) -> [f32; 4] {
+    let (t2, t3) = (t * t, t * t * t);
+    [(1.0 - 3.0 * t + 3.0 * t2 - t3) / 6.0, (4.0 - 6.0 * t2 + 3.0 * t3) / 6.0, (1.0 + 3.0 * t + 3.0 * t2 - 3.0 * t3) / 6.0, t3 / 6.0]
+}
+
 #[inline]
 fn dot(img: &Image, l: &Level, x: i32, y: i32) -> Vec4 {
     let (x, y) = (x.clamp(0, l.w as i32 - 1) as u32, y.clamp(0, l.h as i32 - 1) as u32);
@@ -423,52 +469,41 @@ fn cloud(p: Vec2, seed: f32) -> f32 {
     k * k * (3.0 - 2.0 * k) * rim * (0.82 + 0.18 * n).clamp(0.0, 1.0)
 }
 
-/// Noise that repeats every `ry` along y and every `rz` along z.
-fn round_noise(p: Vec3, ry: i32, rz: i32) -> f32 {
-    let i = p.floor();
-    let f = p - i;
-    let u = f * f * (Vec3::splat(3.0) - 2.0 * f);
-    let (x, y, z) = (i.x as i32, i.y as i32, i.z as i32);
-    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
-    let at = |x: i32, y: i32, z: i32| crate::field::lattice(x, y.rem_euclid(ry), z.rem_euclid(rz));
-    let row = |y, z| mix(at(x, y, z), at(x + 1, y, z), u.x);
-    let layer = |z| mix(row(y, z), row(y + 1, z), u.y);
-    mix(layer(z), layer(z + 1), u.z)
-}
+/// How the steam lies in its picture: see `examples/bake_steam.rs`.
+const STEAM: (i32, i32, i32, i32) = (144, 184, 6, 96);
 
-/// Rising steam at `x` (-1..1) and `y` (0 at the source, 1 at the top). `phase`
-/// counts turns: after a whole one the picture is the same again.
-fn steam(x: f32, y: f32, tall: f32, phase: f32, seed: f32) -> f32 {
-    if !(0.0..1.0).contains(&y) {
+/// Rising steam, `x` and `y` from the top left, 0..1. `phase` counts turns: after a
+/// whole one the picture is the same again.
+fn steam(img: &Image, x: f32, y: f32, phase: f32, seed: f32) -> f32 {
+    if !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) {
         return 0.0;
     }
-    let shift = seed * 13.7;
-    let up = y * tall * 1.3 - phase * 8.0;
-    let z = phase * 4.0;
-    // it sways and spreads on the way up
-    let sway = 0.30 * y * round_noise(Vec3::new(shift, up * 0.5, z), 4, 4);
-    let wide = 0.30 + 0.60 * y;
-    let q = (x - sway) / wide;
-    let side = 1.0 - q * q;
-    if side <= 0.0 {
-        return 0.0;
+    let (w, h, cols, frames) = STEAM;
+    // each seed is another moment, every second one is turned over
+    let x = if (seed * 0.5).fract().abs() >= 0.5 { 1.0 - x } else { x };
+    let t = (phase + seed * 0.381_966).rem_euclid(1.0) * frames as f32;
+    let (a, k) = ((t as i32) % frames, t.fract());
+    let b = (a + 1) % frames;
+    let (px, py) = (x * w as f32 - 0.5, y * h as f32 - 0.5);
+    let (ix, iy) = (px.floor(), py.floor());
+    let (wx, wy) = (smooth_weights(px - ix), smooth_weights(py - iy));
+    let mut out = 0.0;
+    for (j, wy) in wy.iter().enumerate() {
+        for (i, wx) in wx.iter().enumerate() {
+            let (qx, qy) = (ix as i32 + i as i32 - 1, iy as i32 + j as i32 - 1);
+            if qx < 0 || qy < 0 || qx >= w || qy >= h {
+                continue;
+            }
+            // four moments to a dot
+            let get = |f: i32| {
+                let c = f / 4;
+                let at = (c / cols * h + qy) as u32 * img.w + (c % cols * w + qx) as u32;
+                (img.dots[at as usize] >> (f % 4 * 8) & 255) as f32 / 255.0
+            };
+            out += (get(a) * (1.0 - k) + get(b) * k) * (wx * wy);
+        }
     }
-    let p = Vec3::new(q * 1.5 + shift, up, z);
-    let bent = p + Vec3::new(0.75 * round_noise(p + Vec3::new(31.0, 0.0, 0.0), 8, 4), 0.35 * round_noise(p + Vec3::new(57.0, 0.0, 0.0), 8, 4), 0.0);
-    let ridge = |v: f32| {
-        let k = 1.0 - v.abs();
-        k * k * k
-    };
-    let a = ridge(round_noise(bent, 8, 4) * 1.5);
-    let b = ridge(round_noise(Vec3::new(bent.x * 2.0 + 9.0, bent.y * 2.0, bent.z), 16, 4) * 1.4);
-    let n = (a * 0.72 + b * 0.28 + 0.10) * (0.55 + 0.75 * a);
-    let low = (y / 0.18).min(1.0);
-    let high = (1.0 - y) / 0.65;
-    let fade = |k: f32| {
-        let k = k.clamp(0.0, 1.0);
-        k * k * (3.0 - 2.0 * k)
-    };
-    (n * side * side.sqrt() * fade(low) * fade(high)).clamp(0.0, 1.0)
+    out
 }
 
 /// Lay a film over a dot.

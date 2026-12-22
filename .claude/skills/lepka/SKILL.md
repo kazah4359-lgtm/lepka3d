@@ -41,6 +41,11 @@ shows pictures, steam, a splash and a blow.
 - The person's logo, texts and prices are theirs: put them in as given, change nothing.
 - `lepka look` shows eight moments of the ad side by side. Check a fast place with
   `lepka movie ad.lepka -o part.mp4 --part 1-1.6` before the whole clip.
+- Small things that fly in crowds (greens, cubes, confetti with detail): model one, turn it,
+  draw it once with `lepka movie bit.lepka --clear --sharp -o bit/`, then scatter it with
+  `picture("bit/", 60, frame=...)`. A few near the camera, larger and with `blur 4`, give depth.
+  `examples/kit` has dill, carrot, cubes and peas made this way.
+- Food stays visible: twenty flying pieces are enough, steam at `opacity 0.6` to `1`.
 - What sells: one thing at a time, a price that lands with `shake` and `shock`, a
   second or two of rest after it, and letters nobody covers.
 - The end must meet the beginning: take everything from `loop` and `after`.

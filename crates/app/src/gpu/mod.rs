@@ -26,7 +26,7 @@ use std::sync::Arc;
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct View {
-    v: [[f32; 4]; 12],
+    v: [[f32; 4]; 13],
     lamps: [[[f32; 4]; 2]; 8],
 }
 
@@ -575,7 +575,7 @@ impl Gpu {
         let runs = Runs::new(&lists, &fixed, size);
         for (m, l) in moments.iter().zip(&mut lists) {
             let base = self.pictures(&m.stage.world.pictures);
-            for s in l.iter_mut().filter(|s| matches!(s.kind, 0 | 7)) {
+            for s in l.iter_mut().filter(|s| matches!(s.kind, 0 | 3 | 7)) {
                 s.tex = base[s.tex as usize];
             }
         }
@@ -752,6 +752,7 @@ impl Gpu {
                 [ground.map_or(0.0, |g| g.y), if world.backdrop() { -1.0 } else { f32::from(ground.is_some()) }, stage.size, FILL],
                 v4(g.min, g.cell),
                 v4(stage.bounds.center(), g.n as f32),
+                [world.finish.bare.map_or(0.0, |v| v + 1.0), 0.0, 0.0, 0.0],
             ],
             lamps: [[[0.0; 4]; 2]; 8],
         };

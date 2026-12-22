@@ -35,6 +35,7 @@ struct View {
     ground_y: vec4f,     // height, 1 if there is ground or -1 for a backdrop, size of the scene, light fill
     grid: vec4f,         // corner, cell size
     middle: vec4f,       // of the scene; w: cells along one side
+    sky_kind: vec4f,     // x: 1 or 2 for black or white in place of the sky
     lamps: array<Lamp, 8>,
 }
 
@@ -362,6 +363,7 @@ fn sky(d: vec3f) -> vec3f {
 
 // What is seen where there is nothing, as a picture file has it.
 fn empty(d: vec3f) -> vec3f {
+    if view.sky_kind.x > 0.0 { return vec3f(view.sky_kind.x - 1.0); }
     if view.ground_y.y >= 0.0 { return tone(sky(d)); }
     let down = 0.5 - dot(d, view.up.xyz) / (dot(d, view.ahead.xyz) * view.origin.w * view.up.w);
     return mix(encode(view.sky_top.rgb), encode(view.sky_bottom.rgb), clamp(down, 0.0, 1.0));

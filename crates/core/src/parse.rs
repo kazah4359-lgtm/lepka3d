@@ -12,7 +12,7 @@ pub const SETTINGS: &[&str] = &[
 
 pub const PROPS: &[&str] = &[
     "at", "turn", "pivot", "size", "soft", "color", "rough", "metal", "glow", "clear", "round", "shell",
-    "bump", "twist", "bend", "mirror", "show", "opacity", "shadow", "shine", "bright", "layer",
+    "bump", "twist", "bend", "mirror", "show", "opacity", "shadow", "shine", "bright", "blur", "layer",
 ];
 
 pub const KINDS: &[&str] = &[

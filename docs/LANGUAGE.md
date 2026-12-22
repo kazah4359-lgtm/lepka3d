@@ -101,9 +101,10 @@ work as usual; `color` without a picture is the colour of the thing itself.
 | flat thing | what it is |
 |---|---|
 | `picture("soup.png", w, h)` | a .png with its transparency; the path starts at the scene file. Without `w` and `h`: its own size in `screen` scenes, one unit tall elsewhere. With `w` alone the shape is kept. `color` tints it |
+| `picture("dill/", w, frame=n)` | one of the .png files of a folder, in the order of their names; after the last comes the first again. A thing that turns: `frame=t * 25`. Such folders are made by `lepka movie --clear` |
 | `card(w, h)` | a plain rectangle; `round 8` rounds its corners |
 | `puff(r, seed)` | a ball of smoke, dust or flour. Another seed is another shape |
-| `steam(w, h, turns, seed)` | steam that rises from the middle of its lower edge. The same again after every whole turn: `steam(200, 300, loop * 4)` |
+| `steam(w, h, turns, seed)` | steam over a wide pot, worked out as a real flow of hot air. The pot is `0.6 * w` wide, its middle at a quarter of the height: `steam(400, 500, loop * 3) at pot + (0, 130, 0)`. The same again after every whole turn; a turn looks right in 3 to 4 seconds. Two of them with other sizes and seeds look richer |
 | `light(r)` | a soft spot of light that is added to what is behind it |
 | `spark(r)` | a star that glints |
 | `hoop(r, thick)` | a ring of light: the front of a blast |
@@ -114,6 +115,7 @@ work as usual; `color` without a picture is the colour of the thing itself.
 |---|---|
 | `opacity x` | 0 not there .. 1 solid. On a group: for all flat things in it |
 | `bright x` | the picture lighter or darker, 1 as it is |
+| `blur x` | a picture or a card out of focus, by so many units. For things near the camera or far behind |
 | `shadow [right, up, blur, darkness]` | a shadow on what is behind: `shadow [6, -10, 8, 0.5]`. On a group its pictures cast one together |
 | `shine x` or `shine (place, width, strength)` | a band of light over a picture; `place` runs from 0 (left edge) to 1 (right edge) |
 | `layer z` | nearer (or with minus farther) by so much, but just as large on the screen. For things at the top level |
@@ -226,6 +228,8 @@ lepka shot cat.lepka --focus head --from right     one part up close
 lepka shot cat.lepka --fine 64 --size 1920x1080    a finished picture
 lepka movie cat.lepka -o cat.mp4                   quick light; add --fine 24 for the final one
 lepka movie cat.lepka -o cat.mp4 --part 2-3.5      only these seconds, to check them
+lepka movie cat.lepka --clear -o cat.mov           nothing behind the scene, to lay over other video
+lepka movie cat.lepka --clear -o cat/              the same as a folder of .png pictures, for `picture("cat/", frame=...)`
 lepka bench                                        how fast this computer makes clips
 lepka mesh cat.lepka -o cat.glb
 ```

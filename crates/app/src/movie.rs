@@ -8,14 +8,25 @@ use lepka_core::tr;
 use lepka_core::world::{Camera, World};
 use rayon::prelude::*;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-fn ffmpeg(out: &std::path::Path, (w, h): (u32, u32), fps: f64) -> std::io::Result<Child> {
-    Command::new("ffmpeg")
-        .args(["-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24"])
-        .args(["-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
-        // players expect these for sRGB pictures; without them colours shift
-        .args(["-vf", "scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuv420p"])
+fn ffmpeg(out: &Path, (w, h): (u32, u32), fps: f64, clear: bool) -> std::io::Result<Child> {
+    let mut c = Command::new("ffmpeg");
+    c.args(["-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", if clear { "rgba" } else { "rgb24" }])
+        .args(["-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"]);
+    if clear {
+        // what video editors take with a see-through background
+        return c
+            .args(["-vf", "scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuva444p10le"])
+            .args(["-c:v", "prores_ks", "-profile:v", "4444", "-alpha_bits", "16", "-vendor", "apl0"])
+            .args(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-an"])
+            .arg(out)
+            .stdin(Stdio::piped())
+            .spawn();
+    }
+    // players expect these for sRGB pictures; without them colours shift
+    c.args(["-vf", "scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuv420p"])
         .args(["-c:v", "libx264", "-profile:v", "high", "-crf", "15", "-preset", "medium", "-g", &(fps.round().max(1.0)).to_string()])
         .args(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"])
         .args(["-movflags", "+faststart", "-an"])
@@ -36,6 +47,8 @@ pub struct Plan<'a> {
     /// The first frame to draw.
     first: u32,
     shutter: f64,
+    /// Each frame is drawn twice, on black and on white, to find out what is see-through.
+    twice: bool,
     /// A scene without its own camera is filmed from one place.
     still: Option<Camera>,
 }
@@ -60,7 +73,17 @@ impl<'a> Plan<'a> {
             Some(_) => None,
             None => Some(camera(s, &Stage::new(first, 8), o, size.0 as f32 / size.1 as f32)?),
         };
-        Ok(Plan { s, o, size, asked: (w, h), fps, frames, first: from, shutter, still })
+        Ok(Plan { s, o, size, asked: (w, h), fps, frames, first: from, shutter, twice: o.clear, still })
+    }
+
+    /// How many pictures all frames take.
+    fn turns(&self) -> u32 {
+        self.frames * (1 + u32::from(self.twice))
+    }
+
+    /// Which frame picture `i` is for, and what is behind it.
+    fn turn(&self, i: u32) -> (u32, Option<f32>) {
+        if self.twice { (i / 2, Some((i % 2) as f32)) } else { (i, None) }
     }
 
     pub fn camera(&self, stage: &Stage) -> Result<Camera, String> {
@@ -95,7 +118,9 @@ const RAYS: u32 = 4;
 pub type Ready = Vec<(Stage, Camera)>;
 
 pub fn ready(p: &Plan, i: u32, live: bool) -> Result<Ready, String> {
-    let worlds = p.moments(i)?;
+    let (i, bare) = p.turn(i);
+    let mut worlds = p.moments(i)?;
+    worlds.iter_mut().for_each(|w| w.finish.bare = bare);
     let cells = cells_for(&worlds[0], live || (worlds.len() > 1 && p.o.fine.is_none()));
     Stage::moments(worlds, cells, live)
         .into_iter()
@@ -112,8 +137,8 @@ pub fn by_processor(p: &Plan, i: u32) -> Result<Picture, String> {
     let moments: Vec<Moment> = ready.iter().map(|(stage, cam)| Moment { stage, cam: *cam }).collect();
     let (w, h) = p.size;
     Ok(match p.o.fine {
-        Some(rays) => film::fine(&moments, w, h, rays, i + 1),
-        None => film::frame(&moments, w, h, RAYS, i + 1),
+        Some(rays) => film::fine(&moments, w, h, rays, p.turn(i).0 + 1),
+        None => film::frame(&moments, w, h, RAYS, p.turn(i).0 + 1),
     })
 }
 
@@ -138,7 +163,7 @@ pub fn by_card(p: &Plan, card: &mut Card, frames: std::ops::Range<u32>, mut take
         let mut done = frames.start;
         for list in get {
             for (i, r) in list {
-                if let Some(rgb) = card.draw(&r?, p.size, RAYS, i + 1) {
+                if let Some(rgb) = card.draw(&r?, p.size, RAYS, p.turn(i).0 + 1) {
                     take(done, rgb)?;
                     done += 1;
                 }
@@ -167,7 +192,9 @@ pub fn pick_card(o: &Opts) -> Result<Option<Card>, String> {
 /// Where finished frames go.
 enum Sink {
     Video(Child),
-    Animated(Vec<Vec<[u8; 3]>>),
+    Animated(Vec<Vec<u8>>),
+    /// One file a frame.
+    Folder(PathBuf),
 }
 
 pub fn movie(s: &Opened, o: &Opts) -> Done {
@@ -182,25 +209,53 @@ pub fn movie(s: &Opened, o: &Opts) -> Done {
             )
         );
     }
-    let path = out_path(s, o, "mp4");
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+    let path = out_path(s, o, if o.clear { "mov" } else { "mp4" });
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if o.clear && ext == "mp4" {
+        return Err(tr!("в .mp4 прозрачного фона не бывает: -o ролик.mov или папка, -o кадры/", "an .mp4 cannot be see-through: -o clip.mov or a folder, -o frames/"));
+    }
+    let folder = ext.is_empty();
+    if let Some(dir) = Some(if folder { &*path } else { path.parent().unwrap_or(Path::new("")) }).filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let mut sink = if path.extension().is_some_and(|e| e == "png") {
+    let mut sink = if folder {
+        Sink::Folder(path.clone())
+    } else if ext == "png" {
         Sink::Animated(Vec::new())
     } else {
-        Sink::Video(ffmpeg(&path, p.size, p.fps).map_err(|_| {
+        Sink::Video(ffmpeg(&path, p.size, p.fps, o.clear).map_err(|_| {
             tr!(
-                "для .mp4 нужна программа ffmpeg, а её нет. Без неё можно так: -o ролик.png",
-                "an .mp4 needs the program ffmpeg, which is not installed. Without it: -o clip.png"
+                "для .{} нужна программа ffmpeg, а её нет. Без неё можно так: -o ролик.png",
+                "a .{} needs the program ffmpeg, which is not installed. Without it: -o clip.png",
+                ext
             )
         })?)
     };
     let start = std::time::Instant::now();
+    let (w, h) = p.size;
+    let mut black = None;
     let mut take = |i: u32, rgb: Vec<[u8; 3]>| -> Done {
+        let (i, bare) = p.turn(i);
+        let mut data = rgb;
+        let clear = match bare {
+            Some(0.0) => {
+                black = Some(data);
+                return Ok(());
+            }
+            Some(_) => {
+                let pic = |rgb| Picture { w, h, rgb, ids: Vec::new() };
+                Some(pic(black.take().unwrap()).cut_out(&pic(std::mem::take(&mut data))))
+            }
+            None => None,
+        };
+        let bytes = clear.as_ref().map_or(data.as_flattened(), |c| c.as_flattened());
         match &mut sink {
-            Sink::Video(c) => c.stdin.as_mut().unwrap().write_all(rgb.as_flattened()).map_err(|e| format!("ffmpeg: {e}"))?,
-            Sink::Animated(all) => all.push(rgb),
+            Sink::Video(c) => c.stdin.as_mut().unwrap().write_all(bytes).map_err(|e| format!("ffmpeg: {e}"))?,
+            Sink::Animated(all) => all.push(bytes.to_vec()),
+            Sink::Folder(dir) => {
+                let png = clear.as_ref().map_or_else(|| Picture { w, h, rgb: std::mem::take(&mut data), ids: Vec::new() }.png(), |c| Picture::png_clear(c, w, h));
+                std::fs::write(dir.join(format!("{:05}.png", i)), png).map_err(|e| e.to_string())?;
+            }
         }
         if i % 10 == 9 || i == 0 || i + 1 == p.frames {
             eprint!("\r{}", tr!("кадр {} из {}, {:.0} с ", "frame {} of {}, {:.0} s ", i + 1, p.frames, start.elapsed().as_secs_f32()));
@@ -210,38 +265,43 @@ pub fn movie(s: &Opened, o: &Opts) -> Done {
     match pick_card(o)? {
         Some(mut card) => {
             eprintln!("{}", tr!("Рисует видеокарта: {}", "Drawn by the graphics card: {}", card.name));
-            by_card(&p, &mut card, 0..p.frames, &mut take)?;
+            by_card(&p, &mut card, 0..p.turns(), &mut take)?;
         }
         None => {
-            for i in 0..p.frames {
+            for i in 0..p.turns() {
                 take(i, by_processor(&p, i)?.rgb)?;
             }
         }
     }
     eprintln!();
+    let done = || println!("{}", tr!("Записал {}", "Wrote {}", path.display()));
     match sink {
         Sink::Video(mut c) => {
             drop(c.stdin.take());
             if !c.wait().map_err(|e| e.to_string())?.success() {
                 return Err(tr!("ffmpeg не смог записать {}", "ffmpeg could not write {}", path.display()));
             }
-            println!("{}", tr!("Записал {}", "Wrote {}", path.display()));
+            done();
             Ok(())
         }
-        Sink::Animated(all) => save(&path, &animated(&all, p.size, p.fps)?),
+        Sink::Animated(all) => save(&path, &animated(&all, p.size, p.fps, o.clear)?),
+        Sink::Folder(_) => {
+            done();
+            Ok(())
+        }
     }
 }
 
-fn animated(all: &[Vec<[u8; 3]>], (w, h): (u32, u32), fps: f64) -> Result<Vec<u8>, String> {
+fn animated(all: &[Vec<u8>], (w, h): (u32, u32), fps: f64, clear: bool) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut e = png::Encoder::new(&mut out, w, h);
-    e.set_color(png::ColorType::Rgb);
+    e.set_color(if clear { png::ColorType::Rgba } else { png::ColorType::Rgb });
     e.set_depth(png::BitDepth::Eight);
     e.set_animated(all.len() as u32, 0).map_err(|e| e.to_string())?;
     e.set_frame_delay(1000, (fps * 1000.0) as u16).map_err(|e| e.to_string())?;
     let mut w = e.write_header().map_err(|e| e.to_string())?;
     for f in all {
-        w.write_image_data(f.as_flattened()).map_err(|e| e.to_string())?;
+        w.write_image_data(f).map_err(|e| e.to_string())?;
     }
     w.finish().map_err(|e| e.to_string())?;
     Ok(out)

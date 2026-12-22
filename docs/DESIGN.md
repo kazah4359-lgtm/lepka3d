@@ -80,6 +80,18 @@ surface leans, and goes on; flat things in between are looked up from the same p
 aside. That is a lens in one step rather than real refraction, and it costs one more
 ray only where something is clear.
 
+### Steam
+
+Noise that is bent and scrolled never looks like steam for long. `examples/bake_steam.rs`
+solves the flow of hot air in a plane once and keeps 96 moments of it that repeat
+without a seam. A dot of `steam` reads two of them, which is cheaper than the noise was.
+
+### See-through pictures
+
+`--clear` draws every frame twice, on black and on white. The difference says how much
+shows through, for edges, smoke and clear things alike, and laid over black or white
+the result is exact.
+
 ### Pictures
 
 Real photographs in an ad are worth more than modelled food. So pictures are not

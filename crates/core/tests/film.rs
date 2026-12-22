@@ -55,6 +55,45 @@ fn backdrop_keeps_its_colours() {
     }
 }
 
+/// `--clear`: a scene cut out of its background and laid over a colour is the scene
+/// drawn on that colour.
+#[test]
+fn cut_out_and_laid_back() {
+    let src = "screen(120, 90) steam(100, 90, 0.3) at (60, 45, 0) ball(20) at (40, 45, 10) color #d63 picture(\"ramp.png\", 40) at (90, 60, 0) blur 3 card(30, 30) at (90, 20, 0) color #28c opacity 0.5";
+    let on = |bare: Option<f32>, sky: &str| {
+        let mut w = world(&format!("{src} sky({sky}, {sky})"), 0.0);
+        w.sky_top = glam::Vec3::splat(0.5); // light stays the same
+        w.sky_bottom = w.sky_top;
+        w.finish.bare = bare;
+        draw(vec![w], (120, 90), 4)
+    };
+    let cut = on(Some(0.0), "#000").cut_out(&on(Some(1.0), "#000"));
+    let grey = on(Some(0.4), "#000");
+    let mut far = 0;
+    for (c, want) in cut.iter().zip(&grey.rgb) {
+        for k in 0..3 {
+            let a = c[3] as f32 / 255.0;
+            let got = c[k] as f32 * a + 0.4 * 255.0 * (1.0 - a);
+            far += u32::from((got - want[k] as f32).abs() > 14.0);
+        }
+    }
+    assert!(cut.iter().any(|c| c[3] == 0) && cut.iter().any(|c| c[3] == 255) && cut.iter().any(|c| (60..200).contains(&c[3])));
+    // edges are put together in light, not in the numbers of a file: a little off there
+    assert!(far < 120 * 90 * 3 / 50, "{far} numbers of {} differ", 120 * 90 * 3);
+}
+
+/// Out of focus there is as much of a picture as in focus, only spread.
+#[test]
+fn blur_keeps_the_amount() {
+    let sum = |blur: f32| {
+        let p = draw(vec![world(&format!("screen(160, 140) sky(#000, #000) picture(\"ramp.png\") at (80, 70, 0) blur {blur}"), 0.0)], (160, 140), 1);
+        (p.rgb.iter().map(|c| c[0] as f32).sum::<f32>(), at(&p, 80, 70)[2], at(&p, 47, 70)[2])
+    };
+    let (sharp, soft) = (sum(0.0), sum(6.0));
+    assert!((sharp.0 / soft.0 - 1.0).abs() < 0.03, "{} and {}", sharp.0, soft.0);
+    assert!((soft.1 - 90).abs() < 12 && soft.2 > 15 && sharp.2 == 0, "{soft:?} {sharp:?}");
+}
+
 /// Metal on a dark backdrop shines: it mirrors a studio.
 #[test]
 fn metal_is_not_black() {

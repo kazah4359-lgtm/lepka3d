@@ -109,6 +109,7 @@ fn mistakes_are_explained() {
         ("knob a = 1 ball(a)", "ball", "from 0.5 to 2"),
         ("ball(1) mirror (1, 0, 0)", "(1, 0, 0)", "x, y or z"),
         ("\"text", "\"text", "closed"),
+        ("ball(1) blur 3", "blur 3", "picture and card"),
     ] {
         let e = match at(src, 0.0) {
             Err(e) => e,

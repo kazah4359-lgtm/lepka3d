@@ -185,6 +185,8 @@ mod tests {
             picture(\"round.png\") at (60, 180, 0) shadow [6, -8, 5, 0.6]
             picture(\"round.png\", 97) at (150, 170, 0) turn (0, 30, 20) shine (0.4, 0.08, 0.9)
             picture(\"round.png\", 29) at (230, 190, 40) opacity 0.7 bright 1.2
+            picture(\"round.png\", 70) at (280, 60, 0) turn (0, 0, 30) blur 4 shadow [4, -4, 3, 0.5]
+            steam(120, 150, 0.63, 5) at (60, 90, 0) opacity 0.9
             card(60, 30) round 8 at (60, 60, 0) color #3c8 shadow [4, -6, 6, 0.5] turn (0, 0, 12)
             ball(24) at (150, 70, 20) color #e84
             ball(26) at (75, 165, 40) color mat(#ffc040, rough=0.08, clear=0.7)

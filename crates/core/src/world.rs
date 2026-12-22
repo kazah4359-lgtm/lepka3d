@@ -233,6 +233,8 @@ pub struct Finish {
     pub halo_size: f32,
     /// The share of a frame's time the shutter is open.
     pub shutter: f32,
+    /// Instead of the sky: all black or all white, to find out what is see-through.
+    pub bare: Option<f32>,
 }
 
 impl Default for Finish {
@@ -244,6 +246,7 @@ impl Default for Finish {
             halo: 1.0,
             halo_size: 0.2,
             shutter: 0.5,
+            bare: None,
         }
     }
 }
