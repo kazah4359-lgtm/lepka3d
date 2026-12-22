@@ -2,7 +2,9 @@
 
 use crate::ast::Op;
 use crate::diag::Span;
-use glam::{Affine3A, Vec3};
+use crate::shelf::Image;
+use glam::{Affine3A, Vec2, Vec3};
+use std::sync::Arc;
 
 /// What a surface looks like. Colours are linear light, not sRGB.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,9 +52,75 @@ pub struct PrimDef {
     pub outline: Vec<[f32; 2]>,
 }
 
+/// Flat things: they have no body, light does not fall on them, and they can be
+/// seen through. `Sheet` in `sheet.rs` is what they become for a camera.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum FlatKind {
+    /// p = brightness
+    Picture = 0,
+    /// p = corner radius
+    Card = 1,
+    /// A cloud of smoke, dust or flour.
+    Puff = 2,
+    /// p = phase
+    Steam = 3,
+    /// A soft spot of light.
+    Light = 4,
+    /// A star that flashes.
+    Spark = 5,
+    /// p = thickness
+    Hoop = 6,
+    /// The shadow of a picture. Not written by hand: `shadow` makes it.
+    Shade = 7,
+}
+
+impl FlatKind {
+    /// These always face the camera.
+    pub fn turns_to_camera(self) -> bool {
+        matches!(self, FlatKind::Puff | FlatKind::Light | FlatKind::Spark | FlatKind::Steam)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FlatDef {
+    pub kind: FlatKind,
+    pub half: Vec2,
+    pub p: f32,
+    pub seed: f32,
+    /// Which of `World::pictures`.
+    pub tex: u32,
+    /// Colour a picture is multiplied with, if any.
+    pub tint: Option<Vec3>,
+}
+
+/// A shadow under pictures: where it falls, how blurred and how dark it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    pub by: Vec2,
+    pub blur: f32,
+    pub dark: f32,
+}
+
+/// What only flat things have. A group hands `opacity` and `shadow` to all its pictures.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Air {
+    pub opacity: f32,
+    pub shadow: Option<Shadow>,
+    /// A band of light: place from edge to edge 0..1, width in the same measure, strength.
+    pub shine: [f32; 3],
+}
+
+impl Default for Air {
+    fn default() -> Self {
+        Air { opacity: 1.0, shadow: None, shine: [0.0; 3] }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum What {
     Prim(PrimDef),
+    Flat(FlatDef),
     Group(Vec<u32>),
 }
 
@@ -74,6 +142,7 @@ pub struct Item {
     pub twist: f32,
     pub bend: f32,
     pub mat: Mat,
+    pub air: Air,
     pub label: Option<String>,
     pub kind: String,
     /// The statement in the scene text.
@@ -127,6 +196,56 @@ pub struct Ground {
     pub y: f32,
 }
 
+/// The finished picture is moved as a whole, as if the camera was hit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shake {
+    /// In units of the scene, at the distance the camera looks at.
+    pub by: Vec2,
+    pub zoom: f32,
+    /// Degrees.
+    pub turn: f32,
+}
+
+/// Something that bends the picture behind it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wave {
+    pub at: Vec3,
+    pub r: f32,
+    pub width: f32,
+    pub push: f32,
+    /// `None` for a shock wave; for water, how far its small waves have run, in turns.
+    pub water: Option<f32>,
+}
+
+pub const WAVES: usize = 12;
+
+/// What is done to the finished picture.
+#[derive(Clone, Debug)]
+pub struct Finish {
+    /// The size the scene is made for, from `screen`.
+    pub size: Option<(u32, u32)>,
+    pub shake: Shake,
+    pub waves: Vec<Wave>,
+    /// Strength of the halo around what glows, and its size as a share of the picture's height.
+    pub halo: f32,
+    pub halo_size: f32,
+    /// The share of a frame's time the shutter is open.
+    pub shutter: f32,
+}
+
+impl Default for Finish {
+    fn default() -> Self {
+        Finish {
+            size: None,
+            shake: Shake { by: Vec2::ZERO, zoom: 1.0, turn: 0.0 },
+            waves: Vec::new(),
+            halo: 1.0,
+            halo_size: 0.2,
+            shutter: 0.5,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct KnobInfo {
     pub name: String,
@@ -151,6 +270,8 @@ pub struct World {
     pub length: f64,
     pub fps: f64,
     pub knobs: Vec<KnobInfo>,
+    pub finish: Finish,
+    pub pictures: Vec<Arc<Image>>,
 }
 
 impl World {
@@ -193,11 +314,13 @@ impl World {
 }
 
 pub fn srgb_to_linear(c: [u8; 3]) -> Vec3 {
-    let f = |v: u8| {
-        let v = v as f32 / 255.0;
-        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    };
+    let f = |v: u8| decode1(v as f32 / 255.0);
     Vec3::new(f(c[0]), f(c[1]), f(c[2]))
+}
+
+/// One channel from a picture file to light.
+pub fn decode1(v: f32) -> f32 {
+    if v <= 0.04045 { v.max(0.0) / 12.92 } else { ((v.min(1.0) + 0.055) / 1.055).powf(2.4) }
 }
 
 pub fn linear_to_srgb(v: f32) -> f32 {

@@ -8,6 +8,7 @@ pub enum V {
     Vec(DVec3),
     Color(Vec3),
     List(Vec<V>),
+    Str(String),
     Other,
 }
 
@@ -20,7 +21,8 @@ pub enum Fail {
 pub const NAMES: &[&str] = &[
     "sin", "cos", "tan", "asin", "acos", "atan2", "abs", "sign", "floor", "ceil", "int", "frac",
     "sqrt", "min", "max", "clamp", "mix", "smooth", "keys", "wave", "bounce", "noise", "rand",
-    "when", "len", "dist", "dot", "cross", "unit", "polar", "elbow", "curve", "ngon", "star", "hsv",
+    "when", "pick", "len", "dist", "dot", "cross", "unit", "polar", "elbow", "curve", "ngon", "star", "hsv",
+    "exp", "fade", "pulse", "spring", "shiver", "throw",
 ];
 
 pub fn call(name: &str, a: &[V]) -> Result<V, Fail> {
@@ -92,6 +94,10 @@ pub fn call(name: &str, a: &[V]) -> Result<V, Fail> {
             [Num(c), a, b] => Ok(if *c != 0.0 { a.clone() } else { b.clone() }),
             _ => bad("when(condition, yes, no)"),
         },
+        "pick" => match a {
+            [List(l), Num(i)] if !l.is_empty() => Ok(l[(i.floor() as i64).rem_euclid(l.len() as i64) as usize].clone()),
+            _ => bad("pick([a, b, c], i): counted from 0, round and round"),
+        },
         "len" => match a {
             [Vec(v)] => Ok(Num(v.length())),
             [List(l)] => Ok(Num(l.len() as f64)),
@@ -147,6 +153,38 @@ pub fn call(name: &str, a: &[V]) -> Result<V, Fail> {
                 Ok(List(around(n.clamp(2.0, 128.0) as usize * 2, |i| if i % 2 == 0 { *r1 } else { *r2 })))
             }
             _ => bad("star(points, outer radius, inner radius)"),
+        },
+        "exp" => one(f64::exp, "exp(x)"),
+        // the next ones take seconds since something happened, see `after`
+        "fade" => match a {
+            [Num(x), Num(k)] => Ok(Num(if *x < 0.0 { 0.0 } else { (-k * x).exp() })),
+            _ => bad("fade(seconds since, speed)"),
+        },
+        "pulse" => match a {
+            [Num(x), Num(up), Num(down)] => {
+                Ok(Num(if *x < 0.0 { 0.0 } else if x < up { ease(x / up) } else { 1.0 - ease((x - up) / down) }))
+            }
+            _ => bad("pulse(seconds since, time up, time down)"),
+        },
+        "spring" | "shiver" => {
+            let (x, f, d) = match a {
+                [Num(x)] => (*x, 3.0, 7.0),
+                [Num(x), Num(f), Num(d)] => (*x, *f, *d),
+                _ => return bad("spring(seconds since, swings a second, damping), shiver the same way"),
+            };
+            let turn = std::f64::consts::TAU * f * x;
+            Ok(Num(match (x < 0.0, name) {
+                (true, _) => 0.0,
+                (_, "spring") => 1.0 - (-d * x).exp() * turn.cos(),
+                _ => (-d * x).exp() * turn.sin(),
+            }))
+        }
+        "throw" => match a {
+            [Vec(p), Vec(v), Num(g), Num(x)] => {
+                let x = x.max(0.0);
+                Ok(Vec(*p + *v * x - DVec3::Y * (0.5 * g * x * x)))
+            }
+            _ => bad("throw(from, speed, gravity, seconds since)"),
         },
         "hsv" => match a {
             [Num(h), Num(s), Num(v)] => Ok(Color(hsv(*h, *s, *v))),

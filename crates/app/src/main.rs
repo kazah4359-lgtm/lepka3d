@@ -1,5 +1,7 @@
 //! `lepka`: the command line. Everything an agent needs works without a screen.
 
+mod bench;
+mod gpu;
 mod movie;
 mod window;
 
@@ -47,6 +49,7 @@ fn help() -> String {
   lepka movie кот.lepka            ролик: .mp4 (нужен ffmpeg) или .png с движением
   lepka mesh кот.lepka -o кот.glb  сетка: .glb, .obj или .stl
   lepka check кот.lepka            только ошибки и замечания
+  lepka bench                      замерить, как быстро этот компьютер делает ролики
   lepka guide                      весь язык сцен
 
   -o файл          куда записать
@@ -56,6 +59,8 @@ fn help() -> String {
   --from front     вид: front, right, back, left, top, corner или x,y,z
   --focus голова   показать крупно одну часть (для look: стороны только её)
   --set рост=1.2   повернуть ручку
+  --sharp          ролик без размытия того, что движется
+  --cpu, --card    рисовать процессором или видеокартой (сам берёт карту, если она есть)
   --detail 256     для сетки: сколько шагов по самой длинной стороне
   --mm 10          для .stl: сколько миллиметров в единице
 ",
@@ -68,6 +73,7 @@ fn help() -> String {
   lepka movie cat.lepka            a clip: .mp4 (needs ffmpeg) or an animated .png
   lepka mesh cat.lepka -o cat.glb  a mesh: .glb, .obj or .stl
   lepka check cat.lepka            only mistakes and remarks
+  lepka bench                      measure how fast this computer makes clips
   lepka guide                      the whole scene language
 
   -o file          where to write
@@ -77,13 +83,15 @@ fn help() -> String {
   --from front     view: front, right, back, left, top, corner or x,y,z
   --focus head     show one part up close (with look: the sides of it alone)
   --set height=1.2 turn a knob
+  --sharp          a clip without motion blur
+  --cpu, --card    draw with the processor or the graphics card (takes a real card by itself)
   --detail 256     for a mesh: steps along the longest side
   --mm 10          for .stl: millimetres in one unit
 "
     )
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Opts {
     pub files: Vec<String>,
     pub out: Option<PathBuf>,
@@ -96,16 +104,29 @@ pub struct Opts {
     pub detail: u32,
     pub mm: f32,
     pub fps: Option<f64>,
+    /// Blur what moves, in clips.
+    pub blur: bool,
+    /// Draw with the graphics card or without it; by default with a real one.
+    pub card: Option<bool>,
 }
 
 fn options(args: &[String]) -> Result<Opts, String> {
-    let mut o = Opts { detail: 256, mm: 10.0, ..Default::default() };
+    let mut o = Opts { detail: 256, mm: 10.0, blur: true, ..Default::default() };
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
         i += 1;
         if !a.starts_with('-') || a == "-" {
             o.files.push(a.into());
+            continue;
+        }
+        match a {
+            "--sharp" => o.blur = false,
+            "--card" => o.card = Some(true),
+            "--cpu" => o.card = Some(false),
+            _ => {}
+        }
+        if matches!(a, "--sharp" | "--card" | "--cpu") {
             continue;
         }
         if a == "--fine" {
@@ -161,7 +182,7 @@ pub struct Opened {
 impl Opened {
     fn read(path: &Path) -> Result<Opened, String> {
         let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let scene = Scene::parse(&src).map_err(|d| d.show(&path.display().to_string(), &src))?;
+        let scene = Scene::parse_in(&src, Scene::shelf_in(path.parent().unwrap_or(Path::new("")))).map_err(|d| d.show(&path.display().to_string(), &src))?;
         Ok(Opened { path: path.into(), scene })
     }
     pub fn told(&self, d: &Diag) -> String {
@@ -191,6 +212,7 @@ fn run() -> Done {
             _ => return Err(tr!("какой файл? например: lepka view кот.lepka", "which file? for example: lepka view cat.lepka")),
         },
         "shot" => shot(&rest()?)?,
+        "bench" => bench::bench(&rest()?)?,
         "movie" => movie::movie(&open(&rest()?)?, &rest()?)?,
         "mesh" => mesh(&rest()?)?,
         _ => return Err(tr!("нет такой команды: {}\n\n{}", "no such command: {}\n\n{}", cmd, help())),
@@ -257,7 +279,7 @@ fn new(o: &Opts) -> Done {
 
 fn check(o: &Opts, pictures: bool) -> Done {
     let s = open(o)?;
-    let r = look::report(&s.scene.stmts, &s.scene.src, o.time, &o.knobs).map_err(|d| s.told(&d))?;
+    let r = look::report(&s.scene, o.time, &o.knobs).map_err(|d| s.told(&d))?;
     say(&r.text(&s.path.display().to_string(), &s.scene.src));
     // a mistake may wait in the middle of the clip
     let len = s.at(0.0, &o.knobs)?.length;
@@ -267,7 +289,7 @@ fn check(o: &Opts, pictures: bool) -> Done {
     }
     if pictures {
         let only = if o.focus.is_some() { focus(&s, &Stage::new(s.at(o.time, &o.knobs)?, 32), o)? } else { None };
-        let p = look::sheet(&s.scene.stmts, o.time, &o.knobs, only).map_err(|d| s.told(&d))?;
+        let p = look::sheet(&s.scene, o.time, &o.knobs, only).map_err(|d| s.told(&d))?;
         save(&out_path(&s, o, "look.png"), &p.png())?;
     }
     Ok(())
@@ -305,7 +327,7 @@ fn shot(o: &Opts) -> Done {
     let world = s.at(o.time, &o.knobs)?;
     let cells = cells_for(&world, false);
     let stage = Stage::new(world, cells);
-    let size = o.size.unwrap_or((1280, 720));
+    let size = movie::size_of(o, &stage.world, (1280, 720));
     let cam = camera(&s, &stage, o, size.0 as f32 / size.1 as f32)?;
     save(&out_path(&s, o, "png"), &draw(&stage, &cam, size, o.fine, 1).png())
 }

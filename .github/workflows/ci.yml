@@ -35,20 +35,27 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends mesa-vulkan-drivers
       - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
-      - run: cargo clippy --release --all-targets -- -D warnings
-      - run: cargo test --release
+      # the program first: people wait for it more than for the checks
       - run: cargo build --release
+      - name: Pack
+        shell: bash
+        run: |
+          mkdir -p ship
+          cp -r examples ship/
+          if [ "$RUNNER_OS" = Windows ]; then cp target/release/lepka.exe tools/bench.bat ship/; else cp target/release/lepka ship/; fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lepka-${{ matrix.os }}
+          path: ship
+          retention-days: 30
+      - run: cargo clippy --release --all-targets -- -D warnings
+      # one at a time: each test of the graphics card opens a card of its own
+      - run: cargo test --release -p lepka -- --test-threads=1 --nocapture
+      - run: cargo test --release -p lepka-core
       - name: Try the commands
         shell: bash
         run: |
           mkdir -p out
           target/release/lepka look examples/starter.lepka -o out/look.png
           target/release/lepka mesh examples/starter.lepka -o out/starter.glb
-      - uses: actions/upload-artifact@v7
-        with:
-          name: lepka-${{ matrix.os }}
-          path: |
-            target/release/lepka
-            target/release/lepka.exe
-            out
-          retention-days: 14
+          target/release/lepka bench --size 320x180

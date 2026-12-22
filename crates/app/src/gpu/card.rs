@@ -1,0 +1,221 @@
+//! The graphics card without a window: frames go in as moments and come out as bytes.
+
+use super::{Gpu, limits, texture};
+use eframe::wgpu;
+use lepka_core::film::jitter;
+use lepka_core::render::Stage;
+use lepka_core::tr;
+use lepka_core::world::Camera;
+use std::collections::VecDeque;
+
+pub struct Card {
+    device: wgpu::Device,
+    gpu: Gpu,
+    pub name: String,
+    /// False for a program that only pretends to be a card.
+    pub real: bool,
+    target: Option<wgpu::Texture>,
+    /// Frames on their way back, the oldest first.
+    coming: VecDeque<(wgpu::Buffer, wgpu::SubmissionIndex, (u32, u32))>,
+    free: Vec<wgpu::Buffer>,
+}
+
+/// This many frames may be on their way at once: the card never waits for us.
+const AHEAD: usize = 3;
+
+impl Card {
+    pub fn open() -> Result<Card, String> {
+        let find = |backends| {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+            // a laptop has two cards: the strong one, please
+            let ask = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() };
+            pollster::block_on(instance.request_adapter(&ask)).ok()
+        };
+        let real = |a: &wgpu::Adapter| a.get_info().device_type != wgpu::DeviceType::Cpu;
+        let adapter = find(wgpu::Backends::VULKAN | wgpu::Backends::METAL)
+            .filter(real)
+            .or_else(|| find(wgpu::Backends::all()))
+            .ok_or_else(|| tr!("видеокарта не нашлась", "no graphics card was found"))?;
+        let required_limits = limits(&adapter)?;
+        let info = adapter.get_info();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits, ..Default::default() })).map_err(|e| e.to_string())?;
+        Ok(Card {
+            gpu: Gpu::new(&device, &queue),
+            device,
+            name: format!("{} ({:?})", info.name, info.backend),
+            real: info.device_type != wgpu::DeviceType::Cpu,
+            target: None,
+            coming: VecDeque::new(),
+            free: Vec::new(),
+        })
+    }
+
+    /// Start drawing a frame. Gives back the oldest one when enough are on their way.
+    pub fn draw(&mut self, moments: &[(Stage, Camera)], (w, h): (u32, u32), rays: u32, seed: u32) -> Option<Vec<[u8; 3]>> {
+        let n = (moments.len() as u32).max(rays).max(1);
+        let mut loaded = usize::MAX;
+        for k in 0..n {
+            let i = k as usize * moments.len() / n as usize;
+            let (stage, cam) = &moments[i];
+            if i != loaded {
+                self.gpu.load(stage, &|_| false);
+                loaded = i;
+            }
+            self.gpu.moment(stage, cam, (w, h), jitter(k), 1.0 / n as f32, k == 0);
+        }
+        if self.target.as_ref().is_none_or(|t| (t.width(), t.height()) != (w, h)) {
+            self.target = Some(texture(&self.device, w, h));
+        }
+        let target = self.target.as_ref().unwrap();
+        let row = (w * 4).next_multiple_of(256);
+        let size = (row * h) as u64;
+        let b = match self.free.iter().position(|b| b.size() == size) {
+            Some(i) => self.free.swap_remove(i),
+            None => self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("out"),
+                size,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        };
+        let (stage, cam) = &moments[0];
+        let at = self.gpu.develop(stage, cam, seed, target, |e| {
+            e.copy_texture_to_buffer(
+                target.as_image_copy(),
+                wgpu::TexelCopyBufferInfo { buffer: &b, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } },
+                target.size(),
+            )
+        });
+        b.map_async(wgpu::MapMode::Read, .., |_| {});
+        self.coming.push_back((b, at, (w, h)));
+        if self.coming.len() > AHEAD { self.take() } else { None }
+    }
+
+    /// The oldest frame still on its way.
+    pub fn take(&mut self) -> Option<Vec<[u8; 3]>> {
+        let (b, at, (w, h)) = self.coming.pop_front()?;
+        let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(at), timeout: None });
+        let row = (w * 4).next_multiple_of(256) as usize;
+        let out = {
+            let data = b.get_mapped_range(..).ok()?;
+            let mut out = Vec::with_capacity((w * h) as usize);
+            for r in data.chunks_exact(row) {
+                out.extend(r[..w as usize * 4].as_chunks::<4>().0.iter().map(|c| [c[0], c[1], c[2]]));
+            }
+            out
+        };
+        b.unmap();
+        self.free.push(b);
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lepka_core::Scene;
+    use lepka_core::film::{Moment, frame};
+    use lepka_core::render::Picture;
+    use lepka_core::shelf::Image;
+    use std::collections::HashMap;
+
+    /// The card and the core draw the same frame, dot by dot.
+    fn same(name: &str, src: &str, times: &[f64], (w, h): (u32, u32), allow: f32) {
+        let Ok(mut card) = Card::open() else {
+            eprintln!("no graphics card and no software one: skipped");
+            return;
+        };
+        eprintln!("{name} on {}", card.name);
+        let scene = Scene::parse(src).unwrap();
+        // a picture with a soft round edge and two colours
+        let rgba: Vec<u8> = (0..64 * 64)
+            .flat_map(|i| {
+                let (x, y) = (i as f32 % 64.0 - 31.5, (i / 64) as f32 - 31.5);
+                let a = ((30.0 - x.hypot(y)) * 40.0).clamp(0.0, 255.0) as u8;
+                if x * y > 0.0 { [230, 40, 60, a] } else { [250, 240, 200, a] }
+            })
+            .collect();
+        scene.shelf.put("round.png", Image::new(64, 64, &rgba));
+        let worlds: Vec<_> = times.iter().map(|t| scene.at(*t, &HashMap::new()).unwrap()).collect();
+        let cam = worlds[0].camera.unwrap();
+        let stages: Vec<(Stage, Camera)> = Stage::moments(worlds, 32).into_iter().map(|s| (s, cam)).collect();
+        let moments: Vec<Moment> = stages.iter().map(|(stage, cam)| Moment { stage, cam: *cam }).collect();
+        let ours = frame(&moments, w, h, 1, 1);
+        let theirs = card.draw(&stages, (w, h), 1, 1).or_else(|| card.take()).unwrap();
+        let far = |a: &[u8; 3], b: &[u8; 3]| (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap();
+        let off = ours.rgb.iter().zip(&theirs).filter(|(a, b)| far(a, b) > 6).count();
+        if let Ok(dir) = std::env::var("LEPKA_KEEP") {
+            std::fs::write(format!("{dir}/{name}-core.png"), ours.png()).unwrap();
+            let p = Picture { rgb: theirs, ..ours.clone() };
+            std::fs::write(format!("{dir}/{name}-card.png"), p.png()).unwrap();
+        }
+        // edges fall a dot to the side now and then
+        let share = off as f32 / ours.rgb.len() as f32;
+        assert!(share < allow, "{name}: {:.2}% of the dots differ", share * 100.0);
+    }
+
+    #[test]
+    fn card_matches_core() {
+        let every_shape = "
+            camera((3, 4, 11), look=(0, 1.6, 0), lens=40)
+            sun((3, 5, 4), #fff2d8, 2)
+            lamp((-2, 3, 3), #66aaff, 6)
+            group at (-3, 0.6, 0) { ball(0.6) color #d33 }
+            egg(0.8, 0.3, 0.5) at (-1.5, 0.5, 0) color #3a3 rough 0.2
+            box(0.9, 0.9, 0.9) round 0.1 at (0, 0.45, 0) turn (0, 30, 0) color #36c
+            tube(0.4, 1) round 0.05 at (1.4, 0.5, 0)
+            cone(0.5, 0.1, 1) round 0.04 at (2.6, 0.5, 0) color #cc3
+            ring(0.4, 0.15) at (-3, 2, 0) turn (70, 0, 0) color mat(#d9a441, rough=0.25, metal=1)
+            limb((-2, 1.6, 0), (-1.4, 2.6, 0.3), 0.3, 0.1) color #c6c
+            slab(star(5, 0.6, 0.3), 0.3) round 0.05 at (-0.3, 2.2, 0) color #fa0
+            lathe([(0, 0), (0.5, 0), (0.2, 0.5), (0.45, 1), (0, 1)]) at (1, 1.6, 0) color #aaf
+            box(0.3, 1.4, 0.3) twist 80 at (2.2, 2.2, 0) color #6cc
+            box(0.25, 1.4, 0.25) bend 40 at (3.2, 2.2, 0) color #c66
+            ball(0.5) bump (0.06, 6) at (-3, 3.4, 0) color #885
+            clay(0.3) at (-1, 3.6, 0) { ball(0.4) ball(0.35) at (0.6, 0.1, 0) color #f39 cut ball(0.2) at (0.2, 0.3, 0.3) soft 0.05 paint ball(0.2) at (0.7, 0.2, 0.3) color #fff }
+            group at (1, 3.6, 0) { ball(0.5) keep box(0.8, 0.8, 0.8) }
+            ball(0.3) at (2.4, 3.8, 0) glow 2 color #f84
+        ";
+        same("shapes", every_shape, &[0.0], (320, 200), 0.012);
+    }
+
+    /// Flat things, and what is done to the whole picture.
+    #[test]
+    fn card_matches_core_flat() {
+        let src = "
+            screen(320, 240)
+            sky(#203050, #102030)
+            shake((3, -2), 1.02, 0.6)
+            shock((160, 120, 0), 70, 14, 6)
+            ripple((250, 60, 0), 34, 1, 0.3)
+            picture(\"round.png\") at (60, 180, 0) shadow [6, -8, 5, 0.6]
+            picture(\"round.png\", 97) at (150, 170, 0) turn (0, 30, 20) shine (0.4, 0.08, 0.9)
+            picture(\"round.png\", 29) at (230, 190, 40) opacity 0.7 bright 1.2
+            card(60, 30) round 8 at (60, 60, 0) color #3c8 shadow [4, -6, 6, 0.5] turn (0, 0, 12)
+            ball(24) at (150, 70, 20) color #e84
+            puff(40, 3) at (165, 60, 25) color #dde opacity 0.8
+            steam(80, 120, 0.37, 2) at (250, 110, 0) color #fff opacity 0.9
+            light(50) at (60, 60, 0) color #fc6 opacity 0.6
+            spark(30) at (290, 210, 0) color #ff8 glow 1
+            hoop(60, 5) at (160, 120, 0) color #48f glow 0.6
+        ";
+        same("flat", src, &[0.0], (320, 240), 0.01);
+    }
+
+    /// Several moments in one frame.
+    #[test]
+    fn card_matches_core_moving() {
+        let src = "
+            screen(320, 200)
+            length(1)
+            sky(#456, #234)
+            light(60) at (160, 100, 0) color #fa5 glow 0.4
+            picture(\"round.png\") at (60 + 900 * t, 100, 0) turn (0, 0, 2000 * t)
+            clay(6) { ball(20) at (200, 60 + 700 * t, 10) color #3cf ball(14) at (226, 60 + 500 * t, 10) color #fc3 }
+            box(30, 30, 30) at (110, 150, 30) turn (20, 30, 1200 * t) color #c4a
+        ";
+        // the core draws only what moves again, and takes the light from the first moment
+        same("moving", src, &[0.0, 0.005, 0.01, 0.015], (320, 200), 0.03);
+    }
+}

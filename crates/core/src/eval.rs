@@ -2,12 +2,13 @@
 
 use crate::ast::*;
 use crate::diag::{Diag, Res, Span, closest};
-use crate::parse::{KINDS, PROPS, SETTINGS};
+use crate::parse::{FLAT, KINDS, PROPS, SETTINGS};
 use crate::tr;
 use crate::world::*;
-use glam::{Affine3A, DVec3, EulerRot, Quat, Vec3};
+use glam::{Affine3A, DVec3, EulerRot, Quat, Vec2, Vec3};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 const MAX_ITEMS: usize = 40_000;
 const MAX_STEPS: u32 = 4_000_000;
@@ -46,6 +47,8 @@ struct Ctx {
     mat: Mat,
     soft: f64,
     lump: bool,
+    /// Not inside any block: only there `layer` makes sense.
+    top: bool,
 }
 
 struct Eval<'a> {
@@ -54,12 +57,15 @@ struct Eval<'a> {
     scopes: Vec<usize>,
     knob_values: &'a HashMap<String, f64>,
     world: World,
+    shelf: &'a crate::shelf::Shelf,
+    t: f64,
     steps: u32,
     calls: u32,
 }
 
 /// Compute the scene at time `t` (seconds). `knobs` overrides the defaults written in the file.
-pub fn eval(stmts: &[Stmt], t: f64, knobs: &HashMap<String, f64>) -> Res<World> {
+pub fn eval(scene: &crate::Scene, t: f64, knobs: &HashMap<String, f64>) -> Res<World> {
+    let stmts = &scene.stmts[..];
     let mut length = 4.0;
     for s in stmts {
         if let Stmt::Setting { name, args, .. } = s
@@ -81,8 +87,10 @@ pub fn eval(stmts: &[Stmt], t: f64, knobs: &HashMap<String, f64>) -> Res<World> 
         length,
         fps: 30.0,
         knobs: Vec::new(),
+        finish: Finish::default(),
+        pictures: Vec::new(),
     };
-    let mut e = Eval { vars: Vec::new(), scopes: vec![0], knob_values: knobs, world, steps: 0, calls: 0 };
+    let mut e = Eval { vars: Vec::new(), scopes: vec![0], knob_values: knobs, world, shelf: &scene.shelf, t, steps: 0, calls: 0 };
     for (n, v) in [
         ("t", t),
         ("loop", t / length),
@@ -92,7 +100,7 @@ pub fn eval(stmts: &[Stmt], t: f64, knobs: &HashMap<String, f64>) -> Res<World> 
     ] {
         e.vars.push((n, Value::Num(v)));
     }
-    let ctx = Ctx { mat: Mat::default(), soft: 0.0, lump: false };
+    let ctx = Ctx { mat: Mat::default(), soft: 0.0, lump: false, top: true };
     let roots = e.body(stmts, ctx, true)?;
     e.world.roots = roots;
     let mut world = e.world;
@@ -260,6 +268,55 @@ impl<'a> Eval<'a> {
                 }
                 self.world.length = v;
             }
+            "screen" => {
+                let a = self.named(name, args, &["w", "h", "far"], 2, span)?;
+                let (w, h) = (self.num_of(&a[0], 0.0)?, self.num_of(&a[1], 0.0)?);
+                if !(8.0..=8192.0).contains(&w) || !(8.0..=8192.0).contains(&h) {
+                    return Err(Diag::help(span, tr!("размер экрана от 8 до 8192 точек", "a screen is 8 to 8192 dots"), "screen(480, 1520)".into()));
+                }
+                let (w, h) = (w.round(), h.round());
+                // the plane z = 0 fills the picture exactly, dot for dot
+                let far = (self.num_of(&a[2], 2.0)?.clamp(0.3, 20.0) * w.max(h)) as f32;
+                let look = Vec3::new(w as f32 * 0.5, h as f32 * 0.5, 0.0);
+                self.world.camera = Some(Camera { from: look + Vec3::Z * far, look, lens: 36.0 * far / w as f32 });
+                self.world.finish.size = Some((w as u32, h as u32));
+                self.world.ground = None;
+            }
+            "shake" => {
+                let a = self.named(name, args, &["by", "zoom", "turn"], 1, span)?;
+                let by = self.vec_of(&a[0], Vec3::ZERO)?.truncate();
+                let zoom = self.num_of(&a[1], 1.0)?.clamp(0.05, 20.0) as f32;
+                self.world.finish.shake = Shake { by, zoom, turn: self.num_of(&a[2], 0.0)? as f32 };
+            }
+            "shock" | "ripple" => {
+                let names = if name == "shock" { ["at", "r", "width", "push"] } else { ["at", "r", "strength", "turns"] };
+                let a = self.named(name, args, &names, 2, span)?;
+                let (at, r) = (self.vec_of(&a[0], Vec3::ZERO)?, self.num_of(&a[1], 0.0)? as f32);
+                let (x, y) = (&a[2], &a[3]);
+                let wave = if name == "shock" {
+                    Wave { at, r, width: self.num_of(x, r as f64 * 0.1)? as f32, push: self.num_of(y, r as f64 * 0.03)? as f32, water: None }
+                } else {
+                    let strong = self.num_of(x, 1.0)? as f32;
+                    // small waves are about a fifth of the bowl long
+                    Wave { at, r, width: r * 0.18, push: r * 0.06 * strong, water: Some(self.num_of(y, 0.0)? as f32) }
+                };
+                if r <= 0.0 || wave.push == 0.0 {
+                    return Ok(());
+                }
+                if self.world.finish.waves.len() == WAVES {
+                    return Err(Diag::new(span, tr!("волн может быть не больше {}", "there can be at most {} waves", WAVES)));
+                }
+                self.world.finish.waves.push(wave);
+            }
+            "halo" => {
+                let a = self.named(name, args, &["strength", "size"], 1, span)?;
+                self.world.finish.halo = self.num_of(&a[0], 1.0)?.max(0.0) as f32;
+                self.world.finish.halo_size = self.num_of(&a[1], 0.2)?.clamp(0.005, 1.0) as f32;
+            }
+            "shutter" => {
+                let a = self.named(name, args, &["share"], 1, span)?;
+                self.world.finish.shutter = self.num_of(&a[0], 0.5)?.clamp(0.0, 1.0) as f32;
+            }
             _ => {
                 let a = self.named(name, args, &["fps"], 1, span)?;
                 self.world.fps = self.num_of(&a[0], 30.0)?.clamp(1.0, 120.0);
@@ -278,6 +335,9 @@ impl<'a> Eval<'a> {
         let (mut round, mut shell, mut twist, mut bend) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         let mut bump = [0.0f32; 2];
         let mut mirror = None;
+        let mut air = Air::default();
+        let (mut tint, mut bright, mut layer) = (None, 1.0f32, None);
+        let flat = FLAT.contains(&n.kind.as_str());
         for p in &n.props {
             let sp = p.value.span();
             match p.name.as_str() {
@@ -292,10 +352,36 @@ impl<'a> Eval<'a> {
                     }
                 }
                 "soft" => soft = self.num(&p.value)?.max(0.0),
-                "color" => match self.expr(&p.value)? {
-                    Value::Color(c) => mat.color = c,
-                    Value::Mat(m) => mat = m,
-                    v => return Err(self.wrong(sp, &tr!("цвет или mat(...)", "a colour or mat(...)"), &v)),
+                "color" => {
+                    match self.expr(&p.value)? {
+                        Value::Color(c) => mat.color = c,
+                        Value::Mat(m) => mat = m,
+                        v => return Err(self.wrong(sp, &tr!("цвет или mat(...)", "a colour or mat(...)"), &v)),
+                    }
+                    tint = Some(mat.color);
+                }
+                "opacity" => air.opacity = self.num(&p.value)?.clamp(0.0, 1.0) as f32,
+                "bright" => bright = self.num(&p.value)?.max(0.0) as f32,
+                "layer" => layer = Some((self.num(&p.value)? as f32, p.span)),
+                "shadow" => {
+                    let v = match self.expr(&p.value)? {
+                        Value::Vec(v) => [v.x, v.y, v.z, 0.5],
+                        Value::List(l) if l.len() == 4 || l.len() == 3 => {
+                            let mut out = [0.0, 0.0, 0.0, 0.5];
+                            for (o, v) in out.iter_mut().zip(l.iter()) {
+                                *o = self.as_num(v, sp)?;
+                            }
+                            out
+                        }
+                        _ => return Err(Diag::help(sp, tr!("тень задаётся тремя или четырьмя числами", "a shadow is three or four numbers"), tr!("shadow [вправо, вверх, размытие, темнота]: shadow [6, -12, 8, 0.5]", "shadow [right, up, blur, darkness]: shadow [6, -12, 8, 0.5]"))),
+                    }
+                    .map(|v| v as f32);
+                    air.shadow = Some(Shadow { by: Vec2::new(v[0], v[1]), blur: v[2].max(0.0), dark: v[3].clamp(0.0, 1.0) });
+                }
+                "shine" => match self.expr(&p.value)? {
+                    Value::Num(v) => air.shine = [v as f32, 0.07, 0.9],
+                    Value::Vec(v) => air.shine = [v.x as f32, v.y as f32, v.z as f32],
+                    v => return Err(self.wrong(sp, &tr!("место блика 0..1 или (место, ширина, сила)", "the place of the band 0..1 or (place, width, strength)"), &v)),
                 },
                 "rough" => mat.rough = self.num(&p.value)?.clamp(0.03, 1.0) as f32,
                 "metal" => mat.metal = self.num(&p.value)?.clamp(0.0, 1.0) as f32,
@@ -347,7 +433,13 @@ impl<'a> Eval<'a> {
         }
 
         let first = self.world.items.len();
-        let inner = Ctx { mat, soft: 0.0, lump: false };
+        let inner = Ctx { mat, soft: 0.0, lump: false, top: false };
+        if let Some(wrong) = n.props.iter().find(|p| flat && matches!(p.name.as_str(), "soft" | "shell" | "bump" | "twist" | "bend" | "rough" | "metal")) {
+            return Err(Diag::new(wrong.span, tr!("`{}` не бывает у плоских вещей ({})", "flat things ({1}) have no `{0}`", wrong.name, FLAT.join(", "))));
+        }
+        if flat && n.op != Op::Add {
+            return Err(Diag::new(n.span, tr!("cut, keep и paint действуют только на глину, `{}` к ней не липнет", "cut, keep and paint work on clay only, `{}` is not clay", n.kind)));
+        }
         let what = match self.build(n, inner, &mut round)? {
             Some(w) => w,
             None => {
@@ -360,11 +452,36 @@ impl<'a> Eval<'a> {
             * Affine3A::from_quat(q)
             * Affine3A::from_translation(-pivot)
             * Affine3A::from_scale(size);
+        let mut place = place;
+        let mut scale = size.min_element();
+        if let Some((z, sp)) = layer {
+            let Some(cam) = self.world.camera.filter(|_| ctx.top) else {
+                return Err(Diag::help(
+                    sp,
+                    tr!("`layer` ставится у фигур верхнего уровня, после screen(...) или camera(...)", "`layer` goes on top-level shapes, after screen(...) or camera(...)"),
+                    tr!("внутри группы ближе и дальше двигают через at (x, y, z)", "inside a group use at (x, y, z) to bring things closer"),
+                ));
+            };
+            // nearer to the camera, and as much smaller: on the screen it stays where it was
+            let far = cam.from.distance(cam.look);
+            let k = 1.0 - (z / far).min(0.98);
+            place = Affine3A::from_translation(cam.from) * Affine3A::from_scale(Vec3::splat(k)) * Affine3A::from_translation(-cam.from) * place;
+            scale *= k;
+        }
+        let mut what = what;
+        if let What::Flat(f) = &mut what {
+            if f.kind == FlatKind::Picture {
+                (f.tint, f.p) = (tint, bright);
+            }
+            if f.kind == FlatKind::Card {
+                f.p = std::mem::take(&mut round);
+            }
+        }
         let item = Item {
             op: n.op,
             soft: soft as f32,
             place,
-            scale: size.min_element(),
+            scale,
             what,
             round,
             shell,
@@ -372,6 +489,7 @@ impl<'a> Eval<'a> {
             twist,
             bend,
             mat,
+            air,
             label: n.label.clone(),
             kind: n.kind.clone(),
             span: n.span,
@@ -401,6 +519,7 @@ impl<'a> Eval<'a> {
                 bump: [0.0; 2],
                 twist: 0.0,
                 bend: 0.0,
+                air: Air::default(),
                 ..item
             };
             out.push(self.push(both, n.span)?);
@@ -421,6 +540,7 @@ impl<'a> Eval<'a> {
     fn copy(&mut self, what: &What) -> What {
         match what {
             What::Prim(p) => What::Prim(p.clone()),
+            What::Flat(f) => What::Flat(*f),
             What::Group(kids) => What::Group(
                 kids.iter()
                     .map(|k| {
@@ -630,6 +750,56 @@ impl<'a> Eval<'a> {
                 }
                 Ok((!kids.is_empty()).then_some(What::Group(kids)))
             }
+            "picture" => {
+                let a = self.named(kind, &n.args, &["file", "w", "h"], 1, sp)?;
+                let tex = self.picture(&a[0])?;
+                let img = &self.world.pictures[tex as usize];
+                let (iw, ih) = (img.w as f64, img.h as f64);
+                // on a screen a picture is as large as it is; elsewhere one unit tall
+                let own = if self.world.finish.size.is_some() { (iw, ih) } else { (iw / ih, 1.0) };
+                let (w, h) = match (&a[1], &a[2]) {
+                    (None, None) => own,
+                    (Some(_), None) => {
+                        let w = self.num_of(&a[1], 1.0)?;
+                        (w, w * ih / iw)
+                    }
+                    (None, Some(_)) => {
+                        let h = self.num_of(&a[2], 1.0)?;
+                        (h * iw / ih, h)
+                    }
+                    _ => (self.num_of(&a[1], 1.0)?, self.num_of(&a[2], 1.0)?),
+                };
+                flat_def(FlatKind::Picture, w, h, 1.0, 0.0, tex)
+            }
+            "card" => {
+                let a = self.named(kind, &n.args, &["w", "h"], 1, sp)?;
+                let w = self.num_of(&a[0], 1.0)?;
+                flat_def(FlatKind::Card, w, self.num_of(&a[1], w)?, 0.0, 0.0, 0)
+            }
+            "puff" => {
+                let a = self.named(kind, &n.args, &["r", "seed"], 1, sp)?;
+                let r = self.num_of(&a[0], 1.0)? * 2.0;
+                flat_def(FlatKind::Puff, r, r, 0.0, self.num_of(&a[1], 0.0)?, 0)
+            }
+            "steam" => {
+                let a = self.named(kind, &n.args, &["w", "h", "turns", "seed"], 2, sp)?;
+                let (w, h) = (self.num_of(&a[0], 1.0)?, self.num_of(&a[1], 1.0)?);
+                let turns = self.num_of(&a[2], self.t / self.world.length)?;
+                flat_def(FlatKind::Steam, w, h, turns - turns.floor(), self.num_of(&a[3], 0.0)?, 0)
+            }
+            "light" | "spark" => {
+                let a = self.named(kind, &n.args, &["r"], 1, sp)?;
+                let r = self.num_of(&a[0], 1.0)? * 2.0;
+                flat_def(if kind == "light" { FlatKind::Light } else { FlatKind::Spark }, r, r, 0.0, 0.0, 0)
+            }
+            "hoop" => {
+                let a = self.named(kind, &n.args, &["r", "thick"], 1, sp)?;
+                let r = self.num_of(&a[0], 1.0)?;
+                let thick = self.num_of(&a[1], r * 0.05)?.max(1e-4);
+                // room for the light around the line
+                let r = if r <= 0.0 { 0.0 } else { (r + 2.0 * thick) * 2.0 };
+                flat_def(FlatKind::Hoop, r, r, thick, 0.0, 0)
+            }
             _ => {
                 let Some(Value::Shape { params, body, level }) = self.look_up(kind).cloned() else {
                     let known: Vec<&str> = KINDS
@@ -677,6 +847,20 @@ impl<'a> Eval<'a> {
         }
     }
 
+    /// A picture file by its name: which of the world's pictures it is.
+    fn picture(&mut self, v: &Option<(Value<'a>, Span)>) -> Res<u32> {
+        let Some((Value::Str(name), sp)) = v else {
+            let s = v.as_ref().map_or(Span { start: 0, end: 0 }, |v| v.1);
+            return Err(Diag::help(s, tr!("здесь нужно имя файла в кавычках", "expected a file name in quotes"), "picture(\"soup.png\")".into()));
+        };
+        let img = self.shelf.get(name).map_err(|e| Diag::help(*sp, tr!("не открылась картинка {}", "cannot open the picture {}", name), e))?;
+        if let Some(i) = self.world.pictures.iter().position(|p| Arc::ptr_eq(p, &img)) {
+            return Ok(i as u32);
+        }
+        self.world.pictures.push(img);
+        Ok(self.world.pictures.len() as u32 - 1)
+    }
+
     /// A segment from `a` to `b` as an inner item.
     fn limb(&mut self, a: Vec3, b: Vec3, r1: f32, r2: f32, mat: Mat, n: &Node) -> Res<u32> {
         if !(a.is_finite() && b.is_finite()) {
@@ -697,6 +881,7 @@ impl<'a> Eval<'a> {
             twist: 0.0,
             bend: 0.0,
             mat,
+            air: Air::default(),
             label: None,
             kind: n.kind.clone(),
             span: n.span,
@@ -866,6 +1051,8 @@ impl<'a> Eval<'a> {
                 "^" => a.powf(b),
                 "==" => f64::from(a == b),
                 "!=" => f64::from(a != b),
+                "&&" => f64::from(a != 0.0 && b != 0.0),
+                "||" => f64::from(a != 0.0 || b != 0.0),
                 "<" => f64::from(a < b),
                 ">" => f64::from(a > b),
                 "<=" => f64::from(a <= b),
@@ -914,6 +1101,18 @@ impl<'a> Eval<'a> {
                 glow: self.num_of(&a[3], 0.0)?.max(0.0) as f32,
             }));
         }
+        if name == "after" {
+            let a = self.named(name, args, &["moment"], 1, s)?;
+            // round the clip: what begins near its end goes on at its start
+            let len = self.world.length;
+            return Ok(Value::Num((self.t - self.num_of(&a[0], 0.0)? + len * 0.5).rem_euclid(len) - len * 0.5));
+        }
+        if name == "pixel" {
+            let a = self.named(name, args, &["file", "x", "y"], 3, s)?;
+            let (x, y) = (self.num_of(&a[1], 0.0)?, self.num_of(&a[2], 0.0)?);
+            let k = self.picture(&a[0])?;
+            return Ok(Value::Num(self.world.pictures[k as usize].bright(x.floor() as i64, y.floor() as i64) as f64));
+        }
         let mut v = Vec::with_capacity(args.len());
         for a in args {
             if let Some((n, sp)) = &a.name {
@@ -925,7 +1124,7 @@ impl<'a> Eval<'a> {
             use crate::functions::Fail::*;
             match e {
                 Unknown => {
-                    let known = crate::functions::NAMES.iter().copied().chain(["mat"]).chain(
+                    let known = crate::functions::NAMES.iter().copied().chain(["mat", "after", "pixel"]).chain(
                         self.vars.iter().filter(|(_, v)| matches!(v, Value::Func { .. })).map(|(n, _)| *n),
                     );
                     let help = match closest(name, known) {
@@ -939,6 +1138,13 @@ impl<'a> Eval<'a> {
             }
         })
     }
+}
+
+fn flat_def(kind: FlatKind, w: f64, h: f64, p: f64, seed: f64, tex: u32) -> Res<Option<What>> {
+    if w.min(h) <= 1e-5 {
+        return Ok(None);
+    }
+    Ok(Some(What::Flat(FlatDef { kind, half: Vec2::new(w as f32, h as f32) * 0.5, p: p as f32, seed: seed as f32, tex, tint: None })))
 }
 
 /// Rounding that keeps the size: the part takes the value, the outer property is used up.
@@ -955,6 +1161,7 @@ fn simple(v: &Value) -> crate::functions::V {
         Value::Vec(v) => V::Vec(*v),
         Value::Color(c) => V::Color(*c),
         Value::List(l) => V::List(l.iter().map(simple).collect()),
+        Value::Str(s) => V::Str(s.clone()),
         _ => V::Other,
     }
 }
@@ -966,6 +1173,7 @@ fn back<'a>(v: crate::functions::V) -> Value<'a> {
         V::Vec(v) => Value::Vec(v),
         V::Color(c) => Value::Color(c),
         V::List(l) => Value::List(Rc::new(l.into_iter().map(back).collect())),
+        V::Str(s) => Value::Str(s),
         V::Other => Value::Num(0.0),
     }
 }

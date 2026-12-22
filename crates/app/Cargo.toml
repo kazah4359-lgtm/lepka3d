@@ -13,11 +13,9 @@ rayon.workspace = true
 png.workspace = true
 bytemuck.workspace = true
 sys-locale = "0.3"
+pollster = "0.4"
 
 [dependencies.eframe]
 version = "0.38"
 default-features = false
 features = ["wgpu", "default_fonts", "clipboard", "x11", "wayland"]
-
-[dev-dependencies]
-pollster = "0.4"

@@ -1,13 +1,12 @@
 //! The live window: the scene moves, the file is watched, and what is dragged
 //! with the mouse is written back into the text.
 
-mod gpu;
 mod jobs;
 
 use eframe::{egui, egui_wgpu, wgpu};
 use egui::{Align2, Color32, Key, RichText, Sense, vec2};
 use glam::{Affine3A, Vec3};
-use gpu::Gpu;
+use crate::gpu::{self, Gpu};
 use jobs::{Ask, Job, Talk};
 use lepka_core::diag::{Span, line_col};
 use lepka_core::render::{Stage, cells_for};
@@ -151,7 +150,7 @@ impl App {
             drag: None,
             undo: Vec::new(),
             redo: Vec::new(),
-            gpu: Gpu::new(&state.device),
+            gpu: Gpu::new(&state.device, &state.queue),
             texture: None,
             sharp: 0.4,
             slow_card,
@@ -294,10 +293,12 @@ impl App {
                 if self.stale {
                     let (w, at) = (&stage.world, self.picked);
                     let mine = |i: u32| at.is_some() && w.path(i).iter().any(|&k| Some(w.items[k as usize].span.start) == at);
-                    self.gpu.load(&state.device, &state.queue, stage, &mine);
+                    self.gpu.load(stage, &mine);
                 }
                 let cam = self.camera(stage, aspect);
-                self.gpu.draw(&state.device, &state.queue, stage, &cam, &self.texture.as_ref().unwrap().0);
+                let to = &self.texture.as_ref().unwrap().0;
+                self.gpu.moment(stage, &cam, (size[0], size[1]), glam::Vec2::splat(0.5), 1.0, true);
+                self.gpu.develop(stage, &cam, 1, to, |_| {});
                 let _ = state.device.poll(wgpu::PollType::wait_indefinitely());
                 // as sharp as the card can manage: smooth while moving, fine when still
                 let took = start.elapsed().as_secs_f32().max(1e-4);
