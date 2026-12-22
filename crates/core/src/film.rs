@@ -4,7 +4,7 @@
 //! A frame of a clip is several moments put together, as in a film camera while
 //! its shutter is open. The first moment is drawn in full, the others only where
 //! that changes something: along edges and where things move. The graphics card
-//! draws everything every time (`frame.wgsl` in the app has the twins).
+//! does the same (`gpu` in the app has the twins).
 
 use crate::field::Beam;
 use crate::render::{GROUND, Lens, Picture, Stage};
@@ -91,8 +91,46 @@ pub fn travel(a: &World, ca: &Camera, b: &World, cb: &Camera, w: u32, h: u32) ->
     far.max(wa.apart(&wb, w, h))
 }
 
-/// The same for each solid item. Empty when the two moments cannot be compared.
-fn reach(a: &World, ca: &Camera, b: &World, cb: &Camera, w: u32, h: u32) -> Vec<f32> {
+/// From where each item is at `now` back to where it was at `then`: three rows for
+/// each. Empty when the two moments cannot be compared.
+pub fn back(then: &World, now: &World) -> Vec<[f32; 4]> {
+    if then.items.len() != now.items.len() {
+        return Vec::new();
+    }
+    let here = places(then);
+    places(now)
+        .par_iter()
+        .zip(&here)
+        .with_min_len(256)
+        .flat_map_iter(|(a, b)| {
+            let m = *b * a.inverse();
+            [0, 1, 2].map(|r| [m.matrix3.x_axis[r], m.matrix3.y_axis[r], m.matrix3.z_axis[r], m.translation[r]])
+        })
+        .collect()
+}
+
+/// Boxes around the solid things of moments that have more or fewer of them than
+/// the first one: left, top, right, bottom, in dots.
+pub fn fresh(moments: &[Moment], w: u32, h: u32) -> Vec<[u32; 4]> {
+    let mut out = Vec::new();
+    for m in moments.iter().filter(|m| m.stage.world.items.len() != moments[0].stage.world.items.len()) {
+        let f = &m.stage.body.field;
+        for p in &f.prims {
+            let (mut lo, mut hi) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+            for c in f.corners(p).iter().filter_map(|c| sheet::on_screen(&m.cam, w, h, *c)) {
+                (lo, hi) = (lo.min(c.0), hi.max(c.0));
+            }
+            let (lo, hi) = ((lo - 3.0).max(Vec2::ZERO).as_uvec2(), (hi + 4.0).max(Vec2::ZERO).as_uvec2().min(UVec2::new(w, h)));
+            if lo.x < hi.x && lo.y < hi.y {
+                out.push([lo.x, lo.y, hi.x, hi.y]);
+            }
+        }
+    }
+    out
+}
+
+/// How far each solid item goes. Empty when the two moments cannot be compared.
+pub fn reach(a: &World, ca: &Camera, b: &World, cb: &Camera, w: u32, h: u32) -> Vec<f32> {
     if a.items.len() != b.items.len() {
         return Vec::new();
     }
@@ -152,17 +190,9 @@ pub fn frame(moments: &[Moment], w: u32, h: u32, rays: u32, seed: u32) -> Pictur
         let same = moments.len() == 1;
         busy = edges(&base, w, h, |id| if same { 0.0 } else { far.get(id as usize).copied().unwrap_or(if far.is_empty() { 24.0 } else { 0.0 }) });
         // what is not there yet at the first moment has no edges in it
-        for m in moments.iter().filter(|m| m.stage.world.items.len() != first.stage.world.items.len()) {
-            let f = &m.stage.body.field;
-            for p in &f.prims {
-                let (mut lo, mut hi) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
-                for c in f.corners(p).iter().filter_map(|c| sheet::on_screen(&m.cam, w, h, *c)) {
-                    (lo, hi) = (lo.min(c.0), hi.max(c.0));
-                }
-                let (lo, hi) = ((lo - 3.0).max(Vec2::ZERO).as_uvec2(), (hi + 4.0).max(Vec2::ZERO).as_uvec2().min(UVec2::new(w, h)));
-                for y in lo.y..hi.y {
-                    busy[(y * w + lo.x.min(hi.x)) as usize..(y * w + hi.x) as usize].fill(true);
-                }
+        for [x0, y0, x1, y1] in fresh(moments, w, h) {
+            for y in y0..y1 {
+                busy[(y * w + x0) as usize..(y * w + x1) as usize].fill(true);
             }
         }
         live = vec![false; (cols * rows) as usize];

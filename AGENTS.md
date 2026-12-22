@@ -69,7 +69,8 @@ crates/core/src        the engine, no window and no graphics card
 crates/app/src         the program `lepka`: commands, clips
   window/mod           the live window (egui)
   gpu/                 the same frame on the graphics card: `mod` for the window and clips,
-                       `card` without a window; field, sheet, frame .wgsl are twins of the core files
+                       `card` without a window; field, sheet, frame .wgsl are twins of the core files;
+                       mark, again .wgsl: where later moments differ, and how they take light from the first
   movie, bench         clips and the measuring of speed
   window/jobs          Claude Code and exports running beside the window
 docs/LANGUAGE.md       the language; `lepka guide` prints it, agents learn from it
@@ -87,7 +88,8 @@ examples               scenes; a test keeps them free of remarks
 - **A shortcut must not show.** `film::frame` draws once what stays still, freezes
   what moves less than a third of a dot (`sheet::settle`) and takes the light on
   moving things from the first moment. `film::whole` has no shortcuts; the test
-  `shortcuts_of_motion_do_not_show` compares the two. The card has none either.
+  `shortcuts_of_motion_do_not_show` compares the two. The card has the same
+  shortcuts, and `card_matches_core_moving` watches them.
 - **The distance never promises more free space than there is** (it changes no
   faster than the point moves). Otherwise rays jump through things. A new shape
   goes into the list `SHAPES` in `tests/geometry.rs`.
@@ -100,10 +102,14 @@ examples               scenes; a test keeps them free of remarks
 
 ## Known limits and bugs
 
-- Real graphics cards have not been tried: only software ones (Mesa's and
-  Windows'). Speed on a real card is unknown until someone runs `lepka bench`.
-  Windows and macOS build and pass tests in CI, the window there has not been
-  opened by hand.
+- Real cards: tried once, an RTX 4090 under Windows (Vulkan, a 32-thread processor),
+  before later moments were drawn in part. All tests passed there. `ad/soup` as a
+  clip of 10 s at 480x1520: 6.5 s. `lepka bench`: `pelmen` at
+  1920x1080 0.138 s a frame (processor 0.338), `ad/soup` at 480x1200 0.029 s
+  (processor 0.119). Since then the software card needs 4.5 times less for `pelmen`
+  and 1.6 times less for `ad/soup`; not measured on a real one yet.
+  macOS and weaker cards have not been tried, and the window has not been opened
+  there by hand.
 - Clips on four cores without a card: `pelmen` at 960x540, 120 frames, 66 s with
   motion blur, 45 s with `--sharp`. A heavy ad frame at 480x1520 takes about 2 s.
 - Mesa's software driver (25.2) crashes in shader loops that no dot of a group
@@ -126,30 +132,37 @@ examples               scenes; a test keeps them free of remarks
 
 Take one, top ones first. Each is done when its check passes.
 
-1. **Sharpness in depth.** `camera(..., focus=point, blur=0.02)`: things nearer or
+1. **Clips with nothing behind them.** `lepka movie --clear`: ProRes 4444 `.mov` or a
+   folder of pictures with a see-through background, to be laid over other video.
+   Halo and steam must keep their softness. Check: laid over a colour, the clip
+   equals the scene drawn on that colour.
+2. **Letters of a brand.** `word("...", font="brand.ttf")` and flat text from the
+   same file, for adverts that have a style book. Check: a letter's outline equals
+   the font's to a hundredth of its height.
+3. **Sharpness in depth.** `camera(..., focus=point, blur=0.02)`: things nearer or
    farther than the point get soft, in `film.rs` and `frame.wgsl`. Check: a new test
    shows a soft edge on a near ball and a sharp one in focus; the card matches.
-2. **Grab flat things in the window.** Click and drag pictures as solids are dragged
+4. **Grab flat things in the window.** Click and drag pictures as solids are dragged
    now. Check: a test in `language.rs` for the text, a picture of the window.
-3. **Sound in clips.** `lepka movie --sound music.mp3`, and a variable `beat`
+5. **Sound in clips.** `lepka movie --sound music.mp3`, and a variable `beat`
    from `tempo(120)`. Check: ffprobe finds both streams of equal length; `beat`
    is in the guide and used in `pelmen`.
-4. **Turn and resize by mouse.** Handles around the selected part that write
+6. **Turn and resize by mouse.** Handles around the selected part that write
    `turn` and `size` through `edit.rs`. Check: tests in `language.rs` for the
    text, a picture of the window in the pull request.
-5. **Parts in other files.** `use "hands.lepka"` brings its `shape`s in; the
+7. **Parts in other files.** `use "hands.lepka"` brings its `shape`s in; the
    window watches both files. Check: errors point into the right file.
-6. **A box of ready parts** written in the language itself: hands with fingers,
+8. **A box of ready parts** written in the language itself: hands with fingers,
    shoes, eyes that blink, a mouth for talking, a two-legged walk. Check: a
    character of twenty lines built from them, with a clean report.
-7. **Do feet slide?** The report notices a part that touches the ground and
+9. **Do feet slide?** The report notices a part that touches the ground and
    moves along it. Check: silent for `walk`, speaks when `stride` in the ground's
    motion is changed.
-8. **Lighter meshes.** `lepka mesh --tris 20000` by merging edges where the
+10. **Lighter meshes.** `lepka mesh --tris 20000` by merging edges where the
    surface is flat. Check: the mesh stays closed, the volume changes by less
    than one percent.
-9. **A page for the phone.** `lepka page cat.lepka` writes one HTML file that
+11. **A page for the phone.** `lepka page cat.lepka` writes one HTML file that
     plays the scene in a browser (the core in WebAssembly, the shader in WebGPU).
     Check: it opens in a headless browser and its picture matches `draft`.
-10. **Open other people's models** as something to stand next to: read `.glb`
+12. **Open other people's models** as something to stand next to: read `.glb`
     and turn it into distances on a grid. Check: a cube read back equals `box`.

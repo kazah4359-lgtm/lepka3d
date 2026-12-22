@@ -45,7 +45,7 @@ Give every part a person may want to talk about a name, in any alphabet.
 | `rope([p, p, ...], r1, r2)` | smooth curve through points, thickness from r1 to r2: tails, hair, smiles, eyebrows |
 | `slab([(x,y), ...], h)` | flat outline, `h` thick along Z. Outlines: `star(5, 1, 0.5)`, `ngon(6, 1)`, `curve([(x,y), ...])` for a smooth one |
 | `lathe([(r,y), ...])` | outline turned around Y: bottles, lamps, columns |
-| `word("text", h, thick)` | letters `h` tall, standing on y = 0, centred; Latin and Russian. `thick` is the radius of the strokes: `h * 0.12` is plump, `h * 0.06` is thin and best for small signs |
+| `word("text", h, thick)` | letters `h` tall, standing on y = 0, centred; Latin and Russian, `₽ € $ № % « » − × °`. `thick` is the radius of the strokes: `h * 0.12` is plump, `h * 0.06` is thin and best for small signs |
 | `group { ... }` | shapes together, joined sharply |
 | `clay(k) { ... }` | shapes together, melted into each other; `k` is how wide the seams are (0.05 crisp, 0.2 soft) |
 
@@ -126,7 +126,8 @@ Of two flat things at the same distance the later one is in front.
 - `knob name = 1 from 0 to 2 "Title"`: a slider in the window. Top level only.
 - `shape name(a, b=1) { ... }`: your own shape, used like the others.
 - `for i in 0..12 { ... }`, `if cond { ... } else { ... }`.
-- `mat(color, rough=0.65, metal=0, glow=0, clear=0)`.
+- `mat(color, rough=0.65, metal=0, glow=0, clear=0)`. Gold: `mat(#ffc23a, rough=0.3, metal=1)`.
+  Metal shows what is around it; with `screen` it stands in a studio lit by the sun's colour.
 - Points add and multiply: `hip + (0, 1, 0)`, `p * 2`, `p.y`.
 - `+ - * / % ^`, `< > <= >= == !=` (1 or 0), `&&` and `||`.
 - `"text"` in quotes, and lists `[a, b, c]`: `pick(["a.png", "b.png"], i)`.
@@ -184,7 +185,8 @@ What makes motion alive:
 Top level, all optional.
 
 - `camera(from, look=(0, 1, 0), lens=45)`: `lens` 24 is wide, 50 natural, 100 a portrait.
-- `sky(top, bottom)`: also the light from all around.
+- `sky(top, bottom)`: also the light from all around. With `screen` it is the
+  backdrop: `top` along the top edge, `bottom` along the bottom, exactly as written.
 - `sun(from, color, power=1.5, soft=0.08)`: `from` is a direction. `power=0` for night.
 - `lamp(at, color, power=2, radius=0.15)`: up to eight.
 - `ground(color, rough=0.9, y=0)` or `ground(off)`.

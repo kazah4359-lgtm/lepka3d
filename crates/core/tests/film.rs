@@ -37,6 +37,32 @@ fn pictures_keep_their_dots() {
     }
 }
 
+/// The colours of a backdrop are the ones a brand book gives, whatever the light.
+#[test]
+fn backdrop_keeps_its_colours() {
+    for (sky, top, bottom) in [("#8c0a16, #8c0a16", [140, 10, 22], [140, 10, 22]), ("#d8202c, #ffffff", [216, 32, 44], [255, 255, 255])] {
+        let src = format!("screen(60, 200) sky({sky}) ball(20) at (30, 100, 0) color #2a6");
+        let quick = draw(vec![world(&src, 0.0)], (60, 200), 4);
+        let w = world(&src, 0.0);
+        let cam = w.camera.unwrap();
+        let fine = Stage::new(w, 32).fine(&cam, 60, 200, 4, 1);
+        for p in [quick, fine] {
+            for (y, want) in [(0, top), (199, bottom)] {
+                let got = at(&p, 5, y);
+                assert!((0..3).all(|k| (got[k] - want[k]).abs() <= 1), "sky({sky}) in row {y}: {got:?} and not {want:?}");
+            }
+        }
+    }
+}
+
+/// Metal on a dark backdrop shines: it mirrors a studio.
+#[test]
+fn metal_is_not_black() {
+    let p = draw(vec![world("screen(100, 100) sky(#300, #300) ball(40) at (50, 50, 0) color mat(#ffc23a, rough=0.2, metal=1)", 0.0)], (100, 100), 4);
+    let top = at(&p, 50, 25);
+    assert!(top[0] > 150 && top[1] > 90, "the lit side of a gold ball is {top:?}");
+}
+
 /// What glows has light around it, and nothing else changes.
 #[test]
 fn halo_is_only_around_light() {

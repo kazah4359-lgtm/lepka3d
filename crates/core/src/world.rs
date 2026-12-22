@@ -277,6 +277,12 @@ pub struct World {
 }
 
 impl World {
+    /// A scene for a screen has a backdrop, not a sky: its colours come out as they
+    /// are written, the first one along the top edge, the second along the bottom.
+    pub fn backdrop(&self) -> bool {
+        self.finish.size.is_some() && self.ground.is_none()
+    }
+
     /// The nearest thing a person wrote by hand, for an item the engine may have built.
     pub fn written(&self, mut i: u32) -> u32 {
         while self.items[i as usize].inner {

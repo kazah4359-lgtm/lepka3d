@@ -29,6 +29,8 @@ pub struct Plan<'a> {
     pub s: &'a Opened,
     pub o: &'a Opts,
     pub size: (u32, u32),
+    /// The size before it was made even.
+    asked: (u32, u32),
     pub fps: f64,
     pub frames: u32,
     /// The first frame to draw.
@@ -58,7 +60,7 @@ impl<'a> Plan<'a> {
             Some(_) => None,
             None => Some(camera(s, &Stage::new(first, 8), o, size.0 as f32 / size.1 as f32)?),
         };
-        Ok(Plan { s, o, size, fps, frames, first: from, shutter, still })
+        Ok(Plan { s, o, size, asked: (w, h), fps, frames, first: from, shutter, still })
     }
 
     pub fn camera(&self, stage: &Stage) -> Result<Camera, String> {
@@ -170,6 +172,16 @@ enum Sink {
 
 pub fn movie(s: &Opened, o: &Opts) -> Done {
     let p = Plan::new(s, o)?;
+    if p.asked != p.size {
+        eprintln!(
+            "{}",
+            tr!(
+                "Видео бывает только чётного размера: вместо {}x{} будет {}x{}, крайняя полоска в одну точку срезана.",
+                "Videos have even sizes only: {}x{} becomes {}x{}, one line of dots at the edge is cut off.",
+                p.asked.0, p.asked.1, p.size.0, p.size.1
+            )
+        );
+    }
     let path = out_path(s, o, "mp4");
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;

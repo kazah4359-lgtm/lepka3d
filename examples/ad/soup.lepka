@@ -22,7 +22,7 @@ ripple(bowl_at, 146, 0.25 + 1.4 * fade(drop, 1.4), loop * 6)
 // ------------------------------------------------------------------- backdrop
 light(520) at bowl_at color #ffb24a opacity 0.35
 rays: group at bowl_at turn (0, 0, 60 * loop) {
-  for i in 0..12 { card(26, 1300) turn (0, 0, 30 * i) color #ffffff opacity 0.05 }
+  for i in 0..12 { card(26, 1700) turn (0, 0, 30 * i) color #ffffff opacity 0.05 }
 }
 for i in 0..40 {
   light(3 + 5 * rand(i)) at (480 * rand(i, 1) + 14 * sin(360 * (loop + rand(i, 2))), 1260 * frac(rand(i, 3) + loop) - 30, 0)

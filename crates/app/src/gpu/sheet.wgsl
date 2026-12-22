@@ -22,6 +22,8 @@ struct Sheet {
 @group(0) @binding(4) var solid_depth: texture_2d<f32>;
 // the light of a clear thing itself, and how much shows through it
 @group(0) @binding(5) var solid_body: texture_2d<f32>;
+// where solid things are drawn again at every moment
+@group(0) @binding(6) var busy: texture_2d<f32>;
 
 const MARGIN = 5.0;
 
@@ -246,8 +248,20 @@ fn look(i: u32, x: f32, y: f32, far: f32) -> Film {
 
 struct Out { @location(0) paint: vec4f, @location(1) light: vec4f }
 
+// Flat things that never change are already there, but not over solid ones that
+// were drawn again.
+@fragment
+fn patch_(c: Corner) -> Out {
+    if textureLoad(busy, vec2i(c.at.xy), 0).r == 0.0 { discard; }
+    return over(c);
+}
+
 @fragment
 fn film(c: Corner) -> Out {
+    return over(c);
+}
+
+fn over(c: Corner) -> Out {
     let at = vec2i(c.at.xy);
     let solid = textureLoad(solid_depth, at, 0);
     var f = look(c.i, c.at.x, c.at.y, solid.x);

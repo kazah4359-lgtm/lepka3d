@@ -61,11 +61,16 @@ and pictures agree dot by dot, and nothing is compiled when the scene changes.
 
 ### Several moments in one frame
 
-Blur of motion is honest: a frame is up to 16 moments added up. The card draws
-each in full. The processor saves work where nobody can see it: what stays still
-is drawn once, solids are asked again only along edges and where they move, by
-narrow beams of rays that prune the program for themselves, and the light on them
-comes from the first moment.
+Blur of motion is honest: a frame is up to 16 moments added up. Work is saved where
+nobody can see it: what stays still is drawn once, solids are asked again only along
+edges and where they move, and the light on them comes from the first moment. The
+processor finds its way by narrow beams of rays that prune the program for
+themselves.
+
+The card does the same in its own way. `mark.wgsl` finds the edges in the first
+moment and widens them by how far each thing goes; `again.wgsl` sends rays only
+there. Flat things that stay are drawn once: the farthest ones together with the
+solids, others between moving things as layers (`Runs` in `gpu/mod.rs`).
 
 ### Clear things
 

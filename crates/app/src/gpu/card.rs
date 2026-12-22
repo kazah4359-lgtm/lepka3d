@@ -2,7 +2,7 @@
 
 use super::{Gpu, limits, texture};
 use eframe::wgpu;
-use lepka_core::film::jitter;
+use lepka_core::film::Moment;
 use lepka_core::render::Stage;
 use lepka_core::tr;
 use lepka_core::world::Camera;
@@ -53,17 +53,8 @@ impl Card {
 
     /// Start drawing a frame. Gives back the oldest one when enough are on their way.
     pub fn draw(&mut self, moments: &[(Stage, Camera)], (w, h): (u32, u32), rays: u32, seed: u32) -> Option<Vec<[u8; 3]>> {
-        let n = (moments.len() as u32).max(rays).max(1);
-        let mut loaded = usize::MAX;
-        for k in 0..n {
-            let i = k as usize * moments.len() / n as usize;
-            let (stage, cam) = &moments[i];
-            if i != loaded {
-                self.gpu.load(stage, &|_| false);
-                loaded = i;
-            }
-            self.gpu.moment(stage, cam, (w, h), jitter(k), 1.0 / n as f32, k == 0);
-        }
+        let list: Vec<Moment> = moments.iter().map(|(stage, cam)| Moment { stage, cam: *cam }).collect();
+        self.gpu.moments(&list, (w, h), rays, false);
         if self.target.as_ref().is_none_or(|t| (t.width(), t.height()) != (w, h)) {
             self.target = Some(texture(&self.device, w, h));
         }
@@ -115,7 +106,7 @@ impl Card {
 mod tests {
     use super::*;
     use lepka_core::Scene;
-    use lepka_core::film::{Moment, frame};
+    use lepka_core::film::frame;
     use lepka_core::render::Picture;
     use lepka_core::shelf::Image;
     use std::collections::HashMap;
@@ -219,7 +210,22 @@ mod tests {
             clay(6) { ball(20) at (200, 60 + 700 * t, 10) color #3cf ball(14) at (226, 60 + 500 * t, 10) color #fc3 }
             box(30, 30, 30) at (110, 150, 30) turn (20, 30, 1200 * t) color #c4a
         ";
-        // the core draws only what moves again, and takes the light from the first moment
         same("moving", src, &[0.0, 0.005, 0.01, 0.015], (320, 200), 0.03);
+        // what stays lies in layers between what moves; metal and clear things among it
+        let src = "
+            screen(320, 200)
+            length(1)
+            sky(#6a1020, #200408)
+            light(120) at (160, 100, 0) color #fa5
+            card(400, 30) at (160, 40 + 400 * t, 0) color #48c
+            picture(\"round.png\", 150) at (90, 100, 0)
+            steam(200, 200, 0.3, 2) at (120, 90, 0) opacity 0.8
+            picture(\"round.png\", 120) at (240, 110, 0) opacity 0.8
+            card(20, 260) at (160, 100, 0) turn (0, 0, 900 * t) color #fd3 opacity 0.6
+            ball(26) at (250, 60, 30) color mat(#ffc23a, rough=0.2, metal=1)
+            ball(30) at (70 + 300 * t, 150, 40) color mat(#cfe8ff, rough=0.06, clear=0.9)
+            box(30, 30, 30) at (160, 160, 20) turn (20, 30, 900 * t) color mat(#ccd, rough=0.3, metal=1)
+        ";
+        same("layers", src, &[0.0, 0.005, 0.01, 0.015], (320, 200), 0.03);
     }
 }

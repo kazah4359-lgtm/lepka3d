@@ -30,9 +30,9 @@ struct View {
     sky_top: vec4f,      // w: where in the dot the ray goes, across
     sky_bottom: vec4f,   // w: and down
     sun_dir: vec4f,      // w: softness
-    sun_light: vec4f,
+    sun_light: vec4f,    // w: 1 when metal has a studio to mirror
     ground: vec4f,       // w: roughness
-    ground_y: vec4f,     // height, 1 if there is ground, size of the scene, light fill
+    ground_y: vec4f,     // height, 1 if there is ground or -1 for a backdrop, size of the scene, light fill
     grid: vec4f,         // corner, cell size
     middle: vec4f,       // of the scene; w: cells along one side
     lamps: array<Lamp, 8>,
@@ -246,12 +246,12 @@ fn run(start: u32, len: u32, at: vec3f) -> f32 {
 }
 
 // look: rough, metal, glow, clear
-struct Surf { d: f32, color: vec3f, look: vec4f, picked: f32 }
+struct Surf { d: f32, color: vec3f, look: vec4f, picked: f32, item: u32 }
 
 fn surface(start: u32, len: u32, at: vec3f) -> Surf {
     var st: array<Surf, STACK>;
     var ps: array<vec3f, WARPS>;
-    st[0] = Surf(FAR, vec3f(0.5), vec4f(0.6, 0.0, 0.0, 0.0), 0.0);
+    st[0] = Surf(FAR, vec3f(0.5), vec4f(0.6, 0.0, 0.0, 0.0), 0.0, 0u);
     var n = 0u;
     var np = 0u;
     var p = at;
@@ -261,7 +261,7 @@ fn surface(start: u32, len: u32, at: vec3f) -> Surf {
         switch c >> 29u {
             case 0u: {
                 let m = mats[prims[i].mat_];
-                st[n] = Surf(prim(i, p), m.color, vec4f(m.rough, m.metal, m.glow, m.clear), f32(prims[i].picked));
+                st[n] = Surf(prim(i, p), m.color, vec4f(m.rough, m.metal, m.glow, m.clear), f32(prims[i].picked), prims[i].item);
                 n++;
             }
             case 1u: {
@@ -269,7 +269,7 @@ fn surface(start: u32, len: u32, at: vec3f) -> Surf {
                 let a = st[n - 1u];
                 let b = st[n];
                 let w = join_weight(joins[i], a.d, b.d);
-                st[n - 1u] = Surf(join_dist(joins[i], a.d, b.d), mix(a.color, b.color, w), mix(a.look, b.look, w), mix(a.picked, b.picked, w));
+                st[n - 1u] = Surf(join_dist(joins[i], a.d, b.d), mix(a.color, b.color, w), mix(a.look, b.look, w), mix(a.picked, b.picked, w), select(a.item, b.item, w > 0.5));
             }
             case 2u: { st[n - 1u].d = post(i, st[n - 1u].d, p); }
             case 3u: { ps[np] = p; np++; p = warp(i, p); }
@@ -301,14 +301,35 @@ fn free(p: vec3f, enough: f32) -> f32 {
     return select(d, max(d, 0.0) + out, out > 0.0);
 }
 
-fn trace(o: vec3f, d: vec3f, far: f32, cone: f32) -> f32 {
+// How far a bundle of rays around `d` surely meets nothing. `wide` is how far
+// from its middle the bundle reaches at distance 1.
+fn clear_way(o: vec3f, d: vec3f, wide: f32) -> f32 {
+    let side = view.grid.w;
+    let lo = view.grid.xyz;
+    let hi = lo + side * view.middle.w;
+    let inv = 1.0 / d;
+    let last = max((lo - o) * inv, (hi - o) * inv);
+    // the middle ray may miss the box while others hit it: go up to it first
+    var t = max(distance(o, clamp(o, lo, hi)) - 1e-3 * side, 0.0) / (1.0 + wide);
+    let end = max(min(last.x, min(last.y, last.z)), t) + side * view.middle.w * 2.0;
+    for (var i = 0; i < 64; i++) {
+        if t >= end { break; }
+        let r = wide * t;
+        let f = free(o + d * t, r * 2.0 + side) - r;
+        if f < r * 0.25 + side * 0.05 { break; }
+        t += f / (1.0 + wide);
+    }
+    return t;
+}
+
+fn trace(o: vec3f, d: vec3f, from_: f32, far: f32, cone: f32) -> f32 {
     let side = view.grid.w;
     let inv = 1.0 / d;
     let a = (view.grid.xyz - o) * inv;
     let b = (view.grid.xyz + side * view.middle.w - o) * inv;
     let near = min(a, b);
     let last = max(a, b);
-    var t = max(max(near.x, max(near.y, near.z)), 0.0);
+    var t = max(max(near.x, max(near.y, near.z)), from_);
     let end = min(min(last.x, min(last.y, last.z)), far);
     let tiny = side * 1e-3;
     for (var i = 0; i < 320; i++) {
@@ -337,6 +358,24 @@ fn trace(o: vec3f, d: vec3f, far: f32, cone: f32) -> f32 {
 fn sky(d: vec3f) -> vec3f {
     let x = clamp((d.y + 0.08) / 0.75, 0.0, 1.0);
     return mix(view.sky_bottom.rgb, view.sky_top.rgb, x * x * (3.0 - 2.0 * x));
+}
+
+// What is seen where there is nothing, as a picture file has it.
+fn empty(d: vec3f) -> vec3f {
+    if view.ground_y.y >= 0.0 { return tone(sky(d)); }
+    let down = 0.5 - dot(d, view.up.xyz) / (dot(d, view.ahead.xyz) * view.origin.w * view.up.w);
+    return mix(encode(view.sky_top.rgb), encode(view.sky_bottom.rgb), clamp(down, 0.0, 1.0));
+}
+
+fn soft(a: f32, b: f32, rough: f32, v: f32) -> f32 {
+    let x = clamp((v - a + rough * 0.5) / (b - a + rough), 0.0, 1.0);
+    return x * x * (3.0 - 2.0 * x);
+}
+
+// What metal mirrors on a screen, where there is nothing around it.
+fn studio(r: vec3f, rough: f32) -> vec3f {
+    return view.sun_light.rgb * view.sun_light.w
+        * (0.7 * soft(0.1, 0.55, rough, r.y) + 0.4 * soft(0.55, 1.0, rough, r.z) + 0.2 * soft(0.25, 0.8, rough, -r.y));
 }
 
 fn shadow(o: vec3f, l: vec3f, soft: f32, far: f32) -> f32 {
@@ -411,7 +450,7 @@ fn shade(d: vec3f, p: vec3f, n: vec3f, color: vec3f, look: vec4f) -> Lit {
     let f = f0 + (1.0 - f0) * pow(1.0 - nv, 5.0) * (1.0 - rough);
     var mirror = sky(r);
     if r.y < 0.0 { mirror = mix(floor_, mirror, max(1.0 + r.y * 4.0, 0.0)); }
-    var shine = f * mix(mirror, around / fill, rough) * fill * open;
+    var shine = f * (mix(mirror, around / fill, rough) + studio(r, rough) * look.y) * fill * open;
     for (var i = -1; i < i32(view.ahead.w); i++) {
         var l = view.sun_dir.xyz;
         var light = view.sun_light.rgb;
@@ -448,9 +487,12 @@ fn tone(light: vec3f) -> vec3f {
         let new_ = 1.0 - d * d / (peak + d - start);
         c = mix(c * new_ / peak, vec3f(new_), 1.0 - 1.0 / (0.15 * (peak - new_) + 1.0));
     }
-    let low = c * 12.92;
-    let high = 1.055 * pow(clamp(c, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.4)) - 0.055;
-    return select(high, low, c <= vec3f(0.0031308));
+    return encode(c);
+}
+
+fn encode(light: vec3f) -> vec3f {
+    let c = clamp(light, vec3f(0.0), vec3f(1.0));
+    return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308));
 }
 
 struct Seen {
@@ -466,6 +508,8 @@ struct Seen {
     // `paint` without what is behind, and how much shows through
     body: vec3f,
     clear: f32,
+    // 0 for nothing, 1 for the ground, then the items
+    item: u32,
 }
 
 const LENS = 0.35;
@@ -482,11 +526,13 @@ fn leave(o: vec3f, d: vec3f, n: vec3f, dot_size: f32) -> f32 {
     return t;
 }
 
-fn look_along(d: vec3f) -> Seen {
+// Another moment of the frame may take the light from the first, see `borrow` in
+// again.wgsl. For the first one it is a function that never does.
+fn look_along(d: vec3f, start: f32) -> Seen {
     let eye = view.origin.xyz;
     let cone = view.origin.w;
     var o = eye;
-    var out = Seen(vec3f(0.0), vec3f(0.0), 1e30, 1e30, vec2f(0.0), vec3f(0.0), 0.0);
+    var out = Seen(vec3f(0.0), vec3f(0.0), 1e30, 1e30, vec2f(0.0), vec3f(0.0), 0.0, 0u);
     // how much of this surface is seen through the clear ones before it
     var part = 1.0;
     for (var layer = 0; layer < 3; layer++) {
@@ -503,10 +549,21 @@ fn look_along(d: vec3f) -> Seen {
         var look = vec4f(view.ground.w, 0.0, 0.0, 0.0);
         var picked = 0.0;
         var haze = 0.0;
-        let t = trace(o, d, far, cone);
+        let t = trace(o, d, select(0.0, start, layer == 0), far, cone);
         if t >= 0.0 {
             p = o + d * t;
             let c = cells[cell_index(cell_of(p))];
+            let s = surface(c.start, c.len, p);
+            color = s.color;
+            look = s.look;
+            picked = s.picked;
+            if layer == 0 {
+                out.item = s.item + 2u;
+                if borrow(p, out.item, &out) {
+                    out.depth = dot(p - eye, view.ahead.xyz);
+                    return out;
+                }
+            }
             let e = min(max(cone * t * 0.7, view.grid.w * 0.01), view.grid.w * 0.08);
             n = vec3f(0.0);
             for (var i = 0; i < 4; i++) {
@@ -514,16 +571,19 @@ fn look_along(d: vec3f) -> Seen {
                 n += s * run(c.start, c.len, p + s * e);
             }
             n = normalize(n);
-            let s = surface(c.start, c.len, p);
-            color = s.color;
-            look = s.look;
-            picked = s.picked;
         } else if far < 1e29 {
+            if layer == 0 {
+                out.item = 1u;
+                if borrow(p, 1u, &out) {
+                    out.depth = dot(p - eye, view.ahead.xyz);
+                    return out;
+                }
+            }
             let r = distance(p.xz, view.middle.xz) / view.ground_y.z;
             let x = clamp((r - 1.5) / 7.0, 0.0, 1.0);
             haze = x * x * (3.0 - 2.0 * x);
         } else {
-            out.paint += tone(sky(d)) * part;
+            out.paint += empty(d) * part;
             break;
         }
         let depth = dot(p - eye, view.ahead.xyz);
@@ -559,7 +619,7 @@ fn look_along(d: vec3f) -> Seen {
             out.off = vec2f(dot(shift, view.right.xyz), -dot(shift, view.up.xyz)) / max(dot_size, 1e-6);
         }
         if layer == 2 {
-            out.paint += tone(sky(d)) * part;
+            out.paint += empty(d) * part;
             break;
         }
         o = p + d * thick + shift;
@@ -581,17 +641,43 @@ struct Out {
     @location(3) body: vec4f,
 }
 
-@fragment
-fn dot_(@builtin(position) at: vec4f) -> Out {
-    // Touch every buffer once, up front. Mesa's software driver (llvmpipe 25.2)
-    // otherwise crashes in loops that no dot of a group enters. It costs nothing,
-    // and the value it compares with never comes up.
+// Touch every buffer once, up front. Mesa's software driver (llvmpipe 25.2)
+// otherwise crashes in loops that no dot of a group enters. It costs nothing,
+// and the value it compares with never comes up.
+fn odd() -> bool {
     let all = prims[0].kind ^ joins[0].op ^ posts[0].kind ^ bitcast<u32>(warps[0].lip)
         ^ bitcast<u32>(mats[0].rough) ^ bitcast<u32>(outline[0].x) ^ cells[0].len ^ code[0];
-    if all == 0x7b3c91e5u { return Out(vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0)); }
+    return all == 0x7b3c91e5u;
+}
+
+fn ray(at: vec2f) -> vec3f {
     let x = (at.x - 0.5 + view.sky_top.w - view.right.w * 0.5) * view.origin.w;
     let y = (at.y - 0.5 + view.sky_bottom.w - view.up.w * 0.5) * view.origin.w;
-    let d = normalize(view.ahead.xyz + view.right.xyz * x - view.up.xyz * y);
-    let s = look_along(d);
-    return Out(vec4f(s.paint, 1.0), vec4f(s.glow, 1.0), vec4f(s.depth, s.deep, s.off), vec4f(s.body, s.clear));
+    return normalize(view.ahead.xyz + view.right.xyz * x - view.up.xyz * y);
+}
+
+// Rays of a small square go through the empty space in front of the scene together.
+const SQUARE = 8.0;
+@group(0) @binding(9) var starts: texture_2d<f32>;
+
+@fragment
+fn way(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    if odd() { return vec4f(0.0); }
+    return vec4f(clear_way(view.origin.xyz, ray(at.xy * SQUARE), view.origin.w * SQUARE * 0.8));
+}
+
+fn start(at: vec2f) -> f32 {
+    return textureLoad(starts, vec2i(at / SQUARE), 0).r;
+}
+
+fn put(s: Seen) -> Out {
+    return Out(
+        vec4f(s.paint, f32(s.item % 2048u)), vec4f(s.glow, f32(s.item / 2048u)),
+        vec4f(s.depth, s.deep, s.off), vec4f(s.body, s.clear));
+}
+
+@fragment
+fn dot_(@builtin(position) at: vec4f) -> Out {
+    if odd() { return Out(vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0)); }
+    return put(look_along(ray(at.xy), start(at.xy)));
 }
