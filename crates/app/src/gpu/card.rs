@@ -128,6 +128,9 @@ mod tests {
             })
             .collect();
         scene.shelf.put("round.png", Image::new(64, 64, &rgba));
+        let other = |f: &dyn Fn(usize, usize) -> [u8; 4]| (0..50 * 40).flat_map(|i| f(i % 50, i / 50)).collect::<Vec<u8>>();
+        scene.shelf.put("stripes.png", Image::new(50, 40, &other(&|x, _| if x / 5 % 2 == 0 { [40, 190, 90, 255] } else { [20, 30, 120, 255] })));
+        scene.shelf.put("spots.png", Image::new(50, 40, &other(&|x, y| if (x / 6 + y / 6) % 2 == 0 { [250, 180, 30, 255] } else { [190, 60, 10, 255] })));
         let worlds: Vec<_> = times.iter().map(|t| scene.at(*t, &HashMap::new()).unwrap()).collect();
         let cam = worlds[0].camera.unwrap();
         let stages: Vec<(Stage, Camera)> = Stage::moments(worlds, 32, true).into_iter().map(|s| (s, cam)).collect();
@@ -232,5 +235,16 @@ mod tests {
             box(30, 30, 30) at (160, 160, 20) turn (20, 30, 900 * t) color mat(#ccd, rough=0.3, metal=1)
         ";
         same("layers", src, &[0.0, 0.005, 0.01, 0.015], (320, 200), 0.03);
+        // pictures that turn up between the moments of a frame, as those of a folder do
+        let src = "
+            screen(320, 200)
+            length(1)
+            sky(#456, #234)
+            picture(\"round.png\", 90) at (60 + 500 * t, 60, 0)
+            if t > 0.004 { picture(\"stripes.png\", 80) at (160 + 500 * t, 60, 0) }
+            if t > 0.008 { picture(\"spots.png\", 80) at (240, 60 + 500 * t, 0) steam(120, 120, 0.4) at (60, 140, 0) }
+            pool(30, 0.4 + t, \"spots.png\") at (230, 140, 0)
+        ";
+        same("arriving", src, &[0.0, 0.005, 0.01, 0.015], (320, 200), 0.03);
     }
 }

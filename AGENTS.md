@@ -125,6 +125,9 @@ examples               scenes; a test keeps them free of remarks (not `kit`, tho
   more clear things behind them. No reflections of neighbours outside `fine`.
 - The window cannot pick or drag flat things yet.
 - Fast spinning solids keep the light of the first moment while they blur.
+- After any change to the card, draw a real ad on both and compare the frames:
+  `lepka movie ad.lepka --card -o a/` and `--cpu -o b/`. The tests are small scenes
+  and once missed that pictures of a folder got mixed up between moments.
 - `pool` is one splash seen from straight above; a seed only turns it. From the side
   or for a jug that pours there is nothing yet: another scene for `bake_splash.rs`.
 - `twist` and `bend` slow the drawing of what is inside them.

@@ -198,6 +198,9 @@ pub struct Gpu {
     dots: wgpu::Buffer,
     /// Pictures the card has, and where their lines in `images` begin.
     shown: HashMap<*const Image, (u32, Arc<Image>)>,
+    /// All of them one after another, as the card has them.
+    lines: Vec<[u32; 4]>,
+    all_dots: Vec<u32>,
     film_bind: Option<wgpu::BindGroup>,
     since: wgpu::Buffer,
     back: wgpu::Buffer,
@@ -326,6 +329,8 @@ impl Gpu {
             images: storage(device, 256),
             dots: storage(device, 256),
             shown: HashMap::new(),
+            lines: Vec::new(),
+            all_dots: Vec::new(),
             film_bind: None,
             since: uniform("since", 64),
             back: storage(device, 256),
@@ -383,32 +388,41 @@ impl Gpu {
         self.grid = Some(stage.body.grid.clone());
     }
 
-    /// The pictures of a scene, once each. Returns where each one's lines begin.
+    /// The pictures of a scene, once each. Returns where each one's lines begin: that
+    /// place never changes, since other moments of the same frame already rely on it.
     fn pictures(&mut self, list: &[Arc<Image>]) -> Vec<u32> {
-        if list.iter().any(|p| !self.shown.contains_key(&Arc::as_ptr(p))) {
-            // a new one: hand all of them over again
-            let mut all: Vec<Arc<Image>> = self.shown.values().map(|v| v.1.clone()).collect();
-            for p in list {
-                if !all.iter().any(|a| Arc::ptr_eq(a, p)) {
-                    all.push(p.clone());
-                }
+        let had = (self.lines.len(), self.all_dots.len());
+        for p in list {
+            if self.shown.contains_key(&Arc::as_ptr(p)) {
+                continue;
             }
-            let mut lines: Vec<[u32; 4]> = Vec::new();
-            let mut dots: Vec<u32> = Vec::new();
-            for p in all {
-                let base = dots.len() as u32;
-                self.shown.insert(Arc::as_ptr(&p), (lines.len() as u32, p.clone()));
-                lines.push([p.w, p.h, p.levels.len() as u32, p.soft.len() as u32]);
-                lines.extend(p.levels.iter().chain(&p.soft).map(|l| [base + l.start, l.w, l.h, 0]));
-                dots.extend(&p.dots);
-            }
+            let base = self.all_dots.len() as u32;
+            self.shown.insert(Arc::as_ptr(p), (self.lines.len() as u32, p.clone()));
+            self.lines.push([p.w, p.h, p.levels.len() as u32, p.soft.len() as u32]);
+            self.lines.extend(p.levels.iter().chain(&p.soft).map(|l| [base + l.start, l.w, l.h, 0]));
+            self.all_dots.extend(&p.dots);
+        }
+        if had.0 < self.lines.len() {
             let (mut a, mut b) = (self.images.clone(), self.dots.clone());
-            self.fill(&mut a, bytemuck::cast_slice(&lines));
-            self.fill(&mut b, bytemuck::cast_slice(&dots));
-            (self.images, self.dots) = (a, b);
-            self.film_bind = None;
+            let new = [
+                self.add(&mut a, bytemuck::cast_slice(&self.lines), had.0 * size_of::<[u32; 4]>()),
+                self.add(&mut b, bytemuck::cast_slice(&self.all_dots), had.1 * size_of::<u32>()),
+            ];
+            if new.contains(&true) {
+                (self.images, self.dots) = (a, b);
+                self.film_bind = None;
+            }
         }
         list.iter().map(|p| self.shown[&Arc::as_ptr(p)].0).collect()
+    }
+
+    /// Like `fill`, when the first `had` bytes are there already.
+    fn add(&self, b: &mut wgpu::Buffer, d: &[u8], had: usize) -> bool {
+        if b.size() < d.len() as u64 {
+            return self.fill(b, d);
+        }
+        self.queue.write_buffer(b, had as u64, &d[had..]);
+        false
     }
 
     /// `again`: the number of layers, when the frame has more than one moment.
