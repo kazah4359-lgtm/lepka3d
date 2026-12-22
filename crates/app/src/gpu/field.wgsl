@@ -20,6 +20,7 @@ struct Warp {
 }
 struct Mat { color: vec3f, rough: f32, metal: f32, glow: f32, pad: vec2f }
 struct Cell { start: u32, len: u32, bound: f32, empty: u32 }
+const FAR_OFF = 2u;
 struct Lamp { at: vec4f, light: vec4f }
 struct View {
     origin: vec4f,       // w: size of one dot at distance 1
@@ -286,8 +287,14 @@ fn free(p: vec3f, enough: f32) -> f32 {
     let at = cell_of(q);
     let c = cells[cell_index(at)];
     if c.empty != 0u {
-        let known = c.bound - distance(q, lo + (vec3f(at) + 0.5) * view.grid.w) + out;
+        let off = q - (lo + (vec3f(at) + 0.5) * view.grid.w);
+        let known = c.bound - length(off) + out;
         if known >= enough { return known; }
+        if c.empty == FAR_OFF {
+            // everything is so far that the distance changes evenly, see `Cell`
+            let grows = vec3f(f32(c.start & 1023u), f32(c.start >> 10u & 1023u), f32(c.start >> 20u & 1023u)) / 511.5 - 1.0;
+            return max(bitcast<f32>(c.len) + dot(grows, off) + out, known);
+        }
     }
     let d = run(c.start, c.len, q);
     return select(d, max(d, 0.0) + out, out > 0.0);

@@ -139,7 +139,7 @@ mod tests {
         scene.shelf.put("round.png", Image::new(64, 64, &rgba));
         let worlds: Vec<_> = times.iter().map(|t| scene.at(*t, &HashMap::new()).unwrap()).collect();
         let cam = worlds[0].camera.unwrap();
-        let stages: Vec<(Stage, Camera)> = Stage::moments(worlds, 32).into_iter().map(|s| (s, cam)).collect();
+        let stages: Vec<(Stage, Camera)> = Stage::moments(worlds, 32, true).into_iter().map(|s| (s, cam)).collect();
         let moments: Vec<Moment> = stages.iter().map(|(stage, cam)| Moment { stage, cam: *cam }).collect();
         let ours = frame(&moments, w, h, 1, 1);
         let theirs = card.draw(&stages, (w, h), 1, 1).or_else(|| card.take()).unwrap();

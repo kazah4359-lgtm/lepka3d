@@ -11,8 +11,9 @@ use crate::render::Lens;
 use crate::shelf::{Image, Level, MARGIN, unpack};
 use crate::world::{Camera, FlatDef, FlatKind, Shadow, What, World};
 use bytemuck::{Pod, Zeroable};
-use glam::{Affine3A, DMat3, DVec3, Vec2, Vec3, Vec4};
+use glam::{Affine3A, DMat3, DVec3, Mat3, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
+use std::collections::HashMap;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -490,47 +491,128 @@ pub fn paint(list: &[Sheet], images: &[&Image], dots: &mut [Dot], w: u32, y0: u3
 
 /// Draw sheets over the part of the picture that `dots` holds: left, top, right, bottom.
 pub fn paint_square(list: &[Sheet], images: &[&Image], dots: &mut [Dot], (x0, y0, x1, y1): (u32, u32, u32, u32)) {
-    let wide = (x1 - x0) as usize;
     for s in list {
-        let top = (s.edge[1] as u32).max(y0);
-        let bottom = (s.edge[3].ceil() as u32).min(y1);
-        let left = (s.edge[0] as u32).max(x0);
-        let right = (s.edge[2].ceil() as u32).min(x1);
-        for y in top..bottom {
-            let row = (y - y0) as usize * wide;
-            for x in left..right {
-                let d = &mut dots[row + (x - x0) as usize];
-                let f = look(s, images, x as f32 + 0.5, y as f32 + 0.5, d.depth);
-                if f.c != Vec4::ZERO {
-                    lay(d, &f, s.item);
-                }
+        paint_one(s, images, dots, (x0, y0, x1, y1));
+    }
+}
+
+/// The dots a sheet can touch: left, top, right, bottom.
+pub fn frame_of(s: &Sheet) -> [u32; 4] {
+    [s.edge[0] as u32, s.edge[1] as u32, s.edge[2].ceil() as u32, s.edge[3].ceil() as u32]
+}
+
+/// A hoop shows only near its line: the middle, the radius and how near, in dots.
+pub fn line_of(s: &Sheet) -> Option<(Vec2, f32, f32)> {
+    if s.kind != FlatKind::Hoop as u32 {
+        return None;
+    }
+    let c = corners(s);
+    let wide = [c[0].distance(c[1]), c[1].distance(c[2])];
+    // seen from the side it is no circle
+    if (wide[0] - wide[1]).abs() > 0.5 {
+        return None;
+    }
+    let per = wide[0] / (2.0 * s.half[0]);
+    Some(((c[0] + c[2]) * 0.5, (s.half[0] - 2.0 * s.p) * per, 15.0 * s.p * per))
+}
+
+pub fn paint_one(s: &Sheet, images: &[&Image], dots: &mut [Dot], (x0, y0, x1, y1): (u32, u32, u32, u32)) {
+    let wide = (x1 - x0) as usize;
+    let [left, top, right, bottom] = frame_of(s);
+    for y in top.max(y0)..bottom.min(y1) {
+        let row = (y - y0) as usize * wide;
+        for x in left.max(x0)..right.min(x1) {
+            let d = &mut dots[row + (x - x0) as usize];
+            let f = look(s, images, x as f32 + 0.5, y as f32 + 0.5, d.depth);
+            if f.c != Vec4::ZERO {
+                lay(d, &f, s.item);
             }
         }
     }
 }
 
-/// The farthest a corner of any sheet goes from one list to the other, in dots.
-pub fn travel(a: &[Sheet], b: &[Sheet]) -> Vec<f32> {
-    if a.len() != b.len() {
-        return Vec::new();
+/// Corners on the screen, in dots.
+fn corners(s: &Sheet) -> [Vec2; 4] {
+    // invert the map: own place to the screen
+    let m = Mat3::from_cols(Vec3::from_slice(&s.to[0][..3]), Vec3::from_slice(&s.to[1][..3]), Vec3::from_slice(&s.to[2][..3])).transpose().inverse();
+    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| {
+        let p = m * Vec3::new(x * s.half[0], y * s.half[1], 1.0);
+        p.truncate() / p.z
+    })
+}
+
+fn apart(a: &[Vec2; 4], b: &[Vec2; 4]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max)
+}
+
+/// What a thing is, whatever its place in the scene's list of items, and how many
+/// like it came before: the same thing at another moment has the same key.
+type Key = (u32, u32, [u32; 3], u32);
+
+fn keys(l: &[Sheet]) -> HashMap<Key, u32> {
+    let mut seen: HashMap<Key, u32> = HashMap::with_capacity(16);
+    let mut out = HashMap::with_capacity(l.len());
+    for (i, s) in l.iter().enumerate() {
+        let mut key = (s.kind, s.tex, [s.half[0], s.half[1], s.seed].map(f32::to_bits), 0);
+        let n = seen.entry(key).or_insert(0);
+        key.3 = *n;
+        *n += 1;
+        out.insert(key, i as u32);
     }
-    a.par_iter()
-        .zip(b)
-        .with_min_len(256)
-        .map(|(a, b)| {
-            if a.item != b.item || a.kind != b.kind {
-                return f32::MAX;
+    out
+}
+
+/// How far the corners of each sheet go from one list to the other, in dots.
+pub fn travel(a: &[Sheet], b: &[Sheet]) -> Vec<f32> {
+    let here = keys(b);
+    keys(a).par_iter().filter_map(|(key, i)| Some(apart(&corners(&a[*i as usize]), &corners(&b[*here.get(key)? as usize])))).collect()
+}
+
+/// Between the moments of a frame most flat things stay where they are, or go so
+/// little that nobody can see it. Make those exactly the same in all lists, with
+/// the colour they have on average, and say for each sheet whether it is one of
+/// them: it can then be drawn once.
+pub fn settle(lists: &mut [Vec<Sheet>]) -> Vec<Vec<bool>> {
+    let mut fixed: Vec<Vec<bool>> = lists.iter().map(|l| vec![false; l.len()]).collect();
+    if lists.len() < 2 {
+        return fixed;
+    }
+    let maps: Vec<HashMap<Key, u32>> = lists.par_iter().map(|l| keys(l)).collect();
+    let mid = lists.len() / 2;
+    let calm: Vec<(Vec<u32>, Sheet)> = maps[mid]
+        .par_iter()
+        .filter_map(|(key, i)| {
+            let me = lists[mid][*i as usize];
+            let soft = [FlatKind::Puff, FlatKind::Steam, FlatKind::Light].iter().any(|k| *k as u32 == me.kind);
+            let own = corners(&me);
+            // smoke has nothing sharp in it, and thin smoke is hardly seen at all
+            let far = if soft { (0.06 * me.half[0] / me.pitch[0].max(1e-9)).max(1.0) * (0.1 / me.color[3].max(1e-3)).max(1.0) } else { 0.35 };
+            let mut at = Vec::with_capacity(lists.len());
+            let mut color = Vec4::ZERO;
+            for (l, m) in lists.iter().zip(&maps) {
+                let i = *m.get(key)?;
+                let s = &l[i as usize];
+                let same = (s.level - me.level).abs() < 0.05
+                    && (s.glow - me.glow).abs() < 0.05
+                    && (0..4).all(|k| (s.color[k] - me.color[k]).abs() < 0.08)
+                    && (0..3).all(|k| (s.shine[k] - me.shine[k]).abs() < 0.004)
+                    // steam changes shape all the time, but slowly
+                    && (s.p == me.p || me.kind == FlatKind::Steam as u32);
+                if !same || apart(&own, &corners(s)) > far {
+                    return None;
+                }
+                color += Vec4::from(s.color);
+                at.push(i);
             }
-            let corner = |s: &Sheet, x: f32, y: f32| {
-                // invert the map: own place to the screen
-                let m = glam::Mat3::from_cols(Vec3::from_slice(&s.to[0][..3]), Vec3::from_slice(&s.to[1][..3]), Vec3::from_slice(&s.to[2][..3])).transpose();
-                let p = m.inverse() * Vec3::new(x * s.half[0], y * s.half[1], 1.0);
-                p.truncate() / p.z
-            };
-            [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-                .iter()
-                .map(|&(x, y)| corner(a, x, y).distance(corner(b, x, y)))
-                .fold(0.0, f32::max)
+            Some((at, Sheet { color: (color / lists.len() as f32).into(), ..me }))
         })
-        .collect()
+        .collect();
+    for (at, s) in calm {
+        for ((l, f), i) in lists.iter_mut().zip(&mut fixed).zip(at) {
+            let old = &mut l[i as usize];
+            *old = Sheet { item: old.item, ..s };
+            f[i as usize] = true;
+        }
+    }
+    fixed
 }

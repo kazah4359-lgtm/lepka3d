@@ -1,7 +1,7 @@
 //! The core against things that are known exactly.
 
 use glam::Vec3;
-use lepka_core::field::{Body, FAR, Field};
+use lepka_core::field::{Body, FAR, FAR_OFF, Field};
 use lepka_core::mesh::mesh;
 use lepka_core::Scene;
 use lepka_core::world::World;
@@ -57,6 +57,31 @@ const SHAPES: &[&str] = &[
     "group size (1.4, 0.6, 1) turn (20, 30, 40) { ball(0.5) box(0.3, 2, 0.3) }",
 ];
 
+/// Ask a grid at many points: cells answer exactly like the whole program, except
+/// far from everything, and never promise too much. Gives back how many were far off.
+fn holds(b: &Body, src: &str) -> usize {
+    let mut dice = Dice(7);
+    let mut far_off = 0;
+    for _ in 0..20_000 {
+        let p = dice.point(b.grid.min, b.grid.max());
+        let whole = b.field.dist(&b.field.code, p);
+        let cell = b.grid.at(p);
+        let off = p - b.grid.center(b.grid.cell_of(p));
+        if cell.empty == FAR_OFF {
+            far_off += 1;
+            let about = cell.about(off);
+            assert!((about - whole).abs() < 0.12 * whole, "{src}\nat {p}: {whole}, taken for {about}");
+        } else {
+            let short = b.field.dist(b.grid.program(cell), p);
+            assert!((whole - short).abs() < 2e-5 * (1.0 + whole.abs()), "{src}\nat {p}: {whole} and {short}");
+        }
+        if cell.empty != 0 {
+            assert!(whole.abs() >= cell.bound - off.length() - 1e-4, "{src}\nat {p}: {whole}, promised {}", cell.bound - off.length());
+        }
+    }
+    far_off
+}
+
 /// The short program of a cell must answer exactly like the whole one.
 #[test]
 fn pruning_changes_nothing() {
@@ -69,21 +94,18 @@ fn pruning_changes_nothing() {
         .collect();
     all.push(format!("clay(0.2) {{ {} }}", many.join("\n")));
     for src in &all {
-        let b = body(src);
-        let mut dice = Dice(7);
-        let (lo, hi) = (b.grid.min, b.grid.max());
-        for _ in 0..20_000 {
-            let p = dice.point(lo, hi);
-            let whole = b.field.dist(&b.field.code, p);
-            let cell = b.grid.at(p);
-            let short = b.field.dist(b.grid.program(cell), p);
-            assert!((whole - short).abs() < 2e-5 * (1.0 + whole.abs()), "{src}\nat {p}: {whole} and {short}");
-            if cell.empty != 0 {
-                let c = b.grid.center(b.grid.cell_of(p));
-                assert!(whole.abs() >= cell.bound - p.distance(c) - 1e-4, "{src}\nat {p}: {whole}, promised {}", cell.bound - p.distance(c));
-            }
-        }
+        holds(&body(src), src);
     }
+}
+
+/// Many small things close together must not make the programs of all the empty
+/// space around them long.
+#[test]
+fn a_crowd_stays_cheap() {
+    let src = "for i in 0..300 { ball(0.1 + 0.1 * rand(i)) at (rand(i, 1), rand(i, 2), rand(i, 3)) } ball(0.1) at (30, 9, 4)";
+    let b = body(src);
+    assert!(holds(&b, src) > 10_000);
+    assert!(b.grid.code.len() < 200_000, "{} words", b.grid.code.len());
 }
 
 /// A grid shared by the moments of a frame holds for each of them.
@@ -93,22 +115,10 @@ fn shared_grid_holds() {
         group shell 0.1 at (2, 0.2 * t, 0) { ball(0.6) } ball(0.4) bump (0.05, 5) at (-2, -0.2 * t, 0) box(9, 0.1, 9) at (0, -2, 0)";
     let scene = Scene::parse(src).unwrap();
     let worlds = (0..5).map(|k| scene.at(k as f64 * 0.02, &HashMap::new()).unwrap()).collect();
-    let stages = lepka_core::render::Stage::moments(worlds, 32);
+    let stages = lepka_core::render::Stage::moments(worlds, 32, true);
     assert!(std::sync::Arc::ptr_eq(&stages[1].body.grid, &stages[4].body.grid), "the moments do not share a grid");
     for s in &stages {
-        let b = &s.body;
-        let mut dice = Dice(5);
-        for _ in 0..20_000 {
-            let p = dice.point(b.grid.min, b.grid.max());
-            let whole = b.field.dist(&b.field.code, p);
-            let cell = b.grid.at(p);
-            let short = b.field.dist(b.grid.program(cell), p);
-            assert!((whole - short).abs() < 2e-5 * (1.0 + whole.abs()), "at {p}: {whole} and {short}");
-            if cell.empty != 0 {
-                let c = b.grid.center(b.grid.cell_of(p));
-                assert!(whole.abs() >= cell.bound - p.distance(c) - 1e-4, "at {p}: {whole}, promised {}", cell.bound - p.distance(c));
-            }
-        }
+        holds(&s.body, src);
     }
 }
 

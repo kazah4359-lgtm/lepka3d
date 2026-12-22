@@ -59,6 +59,7 @@ fn help() -> String {
   --from front     вид: front, right, back, left, top, corner или x,y,z
   --focus голова   показать крупно одну часть (для look: стороны только её)
   --set рост=1.2   повернуть ручку
+  --part 2-3.5     только эти секунды ролика
   --sharp          ролик без размытия того, что движется
   --cpu, --card    рисовать процессором или видеокартой (сам берёт карту, если она есть)
   --detail 256     для сетки: сколько шагов по самой длинной стороне
@@ -83,6 +84,7 @@ fn help() -> String {
   --from front     view: front, right, back, left, top, corner or x,y,z
   --focus head     show one part up close (with look: the sides of it alone)
   --set height=1.2 turn a knob
+  --part 2-3.5     only these seconds of the clip
   --sharp          a clip without motion blur
   --cpu, --card    draw with the processor or the graphics card (takes a real card by itself)
   --detail 256     for a mesh: steps along the longest side
@@ -108,6 +110,8 @@ pub struct Opts {
     pub blur: bool,
     /// Draw with the graphics card or without it; by default with a real one.
     pub card: Option<bool>,
+    /// Only this part of the clip, in seconds.
+    pub part: Option<(f64, f64)>,
 }
 
 fn options(args: &[String]) -> Result<Opts, String> {
@@ -162,6 +166,11 @@ fn options(args: &[String]) -> Result<Opts, String> {
                         }
                     }
                 })
+            }
+            "--part" => {
+                let (a, b) = v.split_once('-').ok_or_else(bad)?;
+                let side = |s: &str| s.trim().parse::<f64>().ok().filter(|v| *v >= 0.0).ok_or_else(bad);
+                o.part = Some((side(a)?, side(b)?));
             }
             "--set" => {
                 let (k, n) = v.split_once('=').ok_or_else(bad)?;

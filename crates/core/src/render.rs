@@ -4,7 +4,7 @@
 //! shader). `fine` follows light around the scene: soft shadows, colour bouncing
 //! from one thing to another, real reflections.
 
-use crate::field::{Body, Bounds, Field, Grid};
+use crate::field::{Beam, Body, Bounds, Field, Grid};
 use crate::film;
 use crate::world::{Camera, Mat, World, linear_to_srgb};
 use glam::{Vec2, Vec3};
@@ -86,25 +86,32 @@ impl Stage {
 
     /// The moments of one frame. Things move little between them, so all but the
     /// first share one grid, made to hold for each. The first is drawn in full:
-    /// a grid of its own pays off.
-    pub fn moments(worlds: Vec<World>, grid: u32) -> Vec<Stage> {
-        let mut fields = worlds.iter().map(Field::new).collect::<Vec<_>>().into_iter();
+    /// a grid of its own pays off. Unless `whole`, the others get no grid at all:
+    /// `film::frame` finds its way without and takes the light from the first.
+    pub fn moments(worlds: Vec<World>, grid: u32, whole: bool) -> Vec<Stage> {
+        let mut fields = worlds.par_iter().map(Field::new).collect::<Vec<_>>().into_iter();
         let mut worlds = worlds.into_iter();
         let mut out = vec![Self::with(worlds.next().expect("a frame has a moment").into(), fields.next().unwrap(), grid)];
         let mut fields: Vec<Field> = fields.collect();
-        let shared = fields.split_first_mut().and_then(|(first, rest)| {
-            let one = !rest.is_empty() && first.sweep(rest);
-            one.then(|| (Arc::new(Grid::new(first, grid)), first.bounds))
-        });
-        for (w, mut field) in worlds.zip(fields) {
-            out.push(match &shared {
+        let shared = if whole {
+            fields.split_first_mut().and_then(|(first, rest)| {
+                let one = !rest.is_empty() && first.sweep(rest);
+                one.then(|| (Arc::new(Grid::new(first, grid)), first.bounds))
+            })
+        } else {
+            Some((Arc::default(), None))
+        };
+        let rest: Vec<(World, Field)> = worlds.zip(fields).collect();
+        out.par_extend(rest.into_par_iter().map(|(w, mut field)| {
+            let grid = match &shared {
                 Some((g, bounds)) => {
-                    field.bounds = *bounds;
-                    Self::of(w.into(), Body { field, grid: g.clone() })
+                    field.bounds = bounds.or(field.bounds);
+                    g.clone()
                 }
-                None => Self::with(w.into(), field, grid),
-            });
-        }
+                None => Arc::new(Grid::new(&field, grid)),
+            };
+            Self::of(w.into(), Body { field, grid })
+        }));
         // the look must not change from moment to moment
         let (bounds, size) = (out[0].bounds, out[0].size);
         for s in &mut out {
@@ -399,19 +406,60 @@ impl Stage {
             .collect()
     }
 
-    /// Only what is hit: the item, the point and the way to it.
-    pub fn touch(&self, cam: &Camera, lens: &Lens, x: f32, y: f32) -> Option<(u32, Vec3, f32)> {
-        let d = lens.ray(x, y);
+    /// Everything that dots `x0..x1`, `y0..y1` of the picture can meet; `wide` is an
+    /// earlier answer for a larger part.
+    pub fn beam(&self, cam: &Camera, lens: &Lens, (x0, y0, x1, y1): (u32, u32, u32, u32), wide: Option<&Beam>) -> Beam {
+        let f = &self.body.field;
+        if f.code.is_empty() {
+            return Beam::default();
+        }
+        let d = lens.ray((x0 + x1) as f32 * 0.5, (y0 + y1) as f32 * 0.5);
+        let far = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            .into_iter()
+            .map(|(x, y)| {
+                let c = lens.ray(x as f32, y as f32);
+                (c / c.dot(d).max(1e-3)).distance(d)
+            })
+            .fold(0.0, f32::max);
+        match wide {
+            Some(w) => w.narrow(f, cam.from, d, far),
+            None => Beam::new(f, &f.code, cam.from, d, far),
+        }
+    }
+
+    /// Only what is hit. `mid` is the ray in the middle of the beam.
+    pub fn touch<'b>(&self, cam: &Camera, lens: &Lens, beam: &'b Beam, mid: Vec3, d: Vec3) -> Option<Touch<'b>> {
         let ground = self.world.ground.and_then(|g| {
             let t = (g.y - cam.from.y) / d.y;
             (t > 0.0 && t.is_finite()).then_some(t)
         });
-        if !self.body.field.code.is_empty()
-            && let Some(h) = self.body.trace(cam.from, d, 0.0, ground.unwrap_or(f32::MAX), lens.cone)
-        {
-            return Some((self.body.surf(h.p).item, h.p, h.t * d.dot(lens.f)));
+        let f = &self.body.field;
+        if let Some((h, code)) = beam.trace(f, cam.from, d, 1.0 / d.dot(mid), ground.unwrap_or(f32::MAX), lens.cone) {
+            return Some(Touch { id: f.surf(code, h.p).item, p: h.p, t: h.t, code });
         }
-        ground.map(|t| (GROUND, cam.from + d * t, t * d.dot(lens.f)))
+        ground.map(|t| Touch { id: GROUND, p: cam.from + d * t, t, code: &[] })
+    }
+
+    /// The look of a point found by `touch`. What light reaches it is asked at
+    /// `then` of `other`, the same scene a little earlier.
+    pub fn show(&self, lens: &Lens, d: Vec3, q: &Touch, other: &Stage, then: Vec3) -> film::Dot {
+        let (f, cell) = (&self.body.field, other.body.grid.cell);
+        let mut dot = match self.world.ground {
+            Some(g) if q.id == GROUND => Dot { p: q.p, n: Vec3::Y, mat: Mat { color: g.color, rough: g.rough, metal: 0.0, glow: 0.0 }, id: GROUND, t: q.t },
+            _ => {
+                let e = (lens.cone * q.t * 0.7).max(cell * 0.01).min(cell * 0.08);
+                Dot { p: q.p, n: f.normal(q.code, q.p, e), mat: f.surf(q.code, q.p).mat, id: q.id, t: q.t }
+            }
+        };
+        dot.p = then;
+        let seen = other.seen(&dot);
+        dot.p = q.p;
+        self.colour(lens, d, Some(dot), Some(&seen))
+    }
+
+    /// A dot where there is nothing.
+    pub fn nothing(&self, lens: &Lens, d: Vec3) -> film::Dot {
+        self.colour(lens, d, None, None)
     }
 
     /// The quick picture. `aa` x `aa` rays for each dot.
@@ -629,6 +677,14 @@ impl Stage {
         }
         out
     }
+}
+
+/// What a ray found: the item, the point, how far, and the program that is exact there.
+pub struct Touch<'b> {
+    pub id: u32,
+    pub p: Vec3,
+    pub t: f32,
+    code: &'b [u32],
 }
 
 /// How finely to cut space for a scene. A crowded one is worth more cells: the

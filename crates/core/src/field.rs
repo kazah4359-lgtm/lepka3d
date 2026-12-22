@@ -377,6 +377,15 @@ impl Field {
     }
 
     #[inline]
+    /// Where the surface looks at a point of it, asking `h` away.
+    pub fn normal(&self, code: &[u32], p: Vec3, h: f32) -> Vec3 {
+        let mut n = Vec3::ZERO;
+        for e in TETRA {
+            n += e * self.dist(code, p + e * h);
+        }
+        n.try_normalize().unwrap_or(Vec3::Y)
+    }
+
     fn prim(&self, q: &Prim, p: Vec3) -> f32 {
         let l = apply(&q.inv, p);
         let [a, b, c, e] = q.p;
@@ -891,19 +900,38 @@ pub fn noise(p: Vec3) -> f32 {
 
 // ---------------------------------------------------------------------- grid
 
+/// One box of the grid. With `empty` at 0 there may be a surface in it, at 1 there
+/// is none; both have a program that is exact inside. At `FAR_OFF` everything is so
+/// far away that the distance changes evenly: instead of a program the cell holds
+/// the distance at its middle (`len`, the bits of an `f32`) and where it grows
+/// (`start`, see `pack`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct Cell {
     pub start: u32,
     pub len: u32,
-    /// The distance at the cell's centre is at least this much, when `empty`.
+    /// The surface is at least this far from the middle of an empty cell.
     pub bound: f32,
-    /// No surface crosses this cell.
     pub empty: u32,
 }
 
+pub const FAR_OFF: u32 = 2;
+
+/// Four corners of a cube that are equally far from each other.
+const TETRA: [Vec3; 4] = [Vec3::new(1., -1., -1.), Vec3::new(-1., -1., 1.), Vec3::new(-1., 1., -1.), Vec3::new(1., 1., 1.)];
+
+/// A direction in ten bits for each axis.
+fn pack(d: Vec3) -> u32 {
+    let q = ((d.clamp(Vec3::NEG_ONE, Vec3::ONE) * 0.5 + 0.5) * 1023.0).round();
+    q.x as u32 | (q.y as u32) << 10 | (q.z as u32) << 20
+}
+
+fn unpack(b: u32) -> Vec3 {
+    Vec3::new((b & 1023) as f32, (b >> 10 & 1023) as f32, (b >> 20 & 1023) as f32) / 511.5 - 1.0
+}
+
 /// Space cut into `n`³ boxes, each with its own short program.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Grid {
     pub min: Vec3,
     pub cell: f32,
@@ -957,7 +985,9 @@ impl Grid {
         for (cells, code) in done {
             let base = grid.code.len() as u32;
             for (i, mut c) in cells {
-                c.start += base;
+                if c.empty != FAR_OFF {
+                    c.start += base;
+                }
                 grid.cells[i as usize] = c;
             }
             grid.code.extend(code);
@@ -971,19 +1001,35 @@ impl Grid {
         let (lo, hi) = f.prune(code, c, r, all);
         let empty = lo > 0.0 || hi < 0.0;
         let len = (all.len() - start) as u32;
+        // a crowd far away looks like one thing from here, unless there are two of them
+        let even = |here: &[u32]| {
+            let (at_c, grows) = (f.dist(here, c), f.normal(here, c, r * 0.3));
+            let close = TETRA.iter().all(|e| {
+                let off = *e * (r * 0.577);
+                let d = f.dist(here, c + off);
+                (at_c + grows.dot(off) - d).abs() < 0.05 * d
+            });
+            close.then_some((at_c, grows))
+        };
+        if empty
+            && len > LONG
+            && lo > 2.0 * r
+            && let Some((at_c, grows)) = even(&all[start..])
+        {
+            all.truncate(start);
+            self.each(at, size, cells, |own| Cell {
+                start: pack(grows),
+                len: (at_c + grows.dot(own - c)).to_bits(),
+                bound: r.min((hi - lo) * 0.5) + lo - own.distance(c),
+                empty: FAR_OFF,
+            });
+            return;
+        }
         // empty blocks are cut further while their program is long: soft shadows ask there too
         if size == 1 || (empty && len <= LONG) {
             // as if the field had slope one: v at the centre, less with every step away
             let v = r.min((hi - lo) * 0.5) + if lo > 0.0 { lo } else { -hi };
-            for z in at[2]..at[2] + size {
-                for y in at[1]..at[1] + size {
-                    for x in at[0]..at[0] + size {
-                        let own = self.center([x, y, z]);
-                        let cell = Cell { start: start as u32, len, bound: v - own.distance(c), empty: empty as u32 };
-                        cells.push((self.index([x, y, z]), cell));
-                    }
-                }
-            }
+            self.each(at, size, cells, |own| Cell { start: start as u32, len, bound: v - own.distance(c), empty: empty as u32 });
             return;
         }
         let half = size / 2;
@@ -991,6 +1037,16 @@ impl Grid {
         for k in 0..8u32 {
             let a = [at[0] + (k & 1) * half, at[1] + (k >> 1 & 1) * half, at[2] + (k >> 2) * half];
             self.fill(f, a, half, &here, cells, all);
+        }
+    }
+
+    fn each(&self, at: [u32; 3], size: u32, cells: &mut Vec<(u32, Cell)>, make: impl Fn(Vec3) -> Cell) {
+        for z in at[2]..at[2] + size {
+            for y in at[1]..at[1] + size {
+                for x in at[0]..at[0] + size {
+                    cells.push((self.index([x, y, z]), make(self.center([x, y, z]))));
+                }
+            }
         }
     }
 
@@ -1019,9 +1075,21 @@ impl Grid {
         &self.cells[self.index(self.cell_of(p)) as usize]
     }
 
+    /// Empty for a cell that is `FAR_OFF`.
     #[inline]
     pub fn program(&self, c: &Cell) -> &[u32] {
+        if c.empty == FAR_OFF {
+            return &[];
+        }
         &self.code[c.start as usize..(c.start + c.len) as usize]
+    }
+}
+
+impl Cell {
+    /// The distance at a point `off` from the middle of a cell that is `FAR_OFF`.
+    #[inline]
+    pub fn about(&self, off: Vec3) -> f32 {
+        f32::from_bits(self.len) + unpack(self.start).dot(off)
     }
 }
 
@@ -1055,7 +1123,9 @@ impl Body {
     pub fn dist(&self, p: Vec3) -> f32 {
         let q = p.clamp(self.grid.min, self.grid.max());
         let out = p.distance(q);
-        let d = self.field.dist(self.grid.program(self.grid.at(q)), q);
+        let c = self.grid.cell_of(q);
+        let cell = &self.grid.cells[self.grid.index(c) as usize];
+        let d = if cell.empty == FAR_OFF { cell.about(q - self.grid.center(c)) } else { self.field.dist(self.grid.program(cell), q) };
         // outside the grid the nearest point of its edge is a good guess
         if out > 0.0 { d.max(0.0) + out } else { d }
     }
@@ -1074,6 +1144,9 @@ impl Body {
             if known + out >= enough {
                 return known + out;
             }
+            if cell.empty == FAR_OFF {
+                return cell.about(q - g.center(c)).max(known) + out;
+            }
         }
         let d = self.field.dist(g.program(cell), q);
         if out > 0.0 { d.max(0.0) + out } else { d }
@@ -1084,12 +1157,7 @@ impl Body {
     }
 
     pub fn normal(&self, p: Vec3, h: f32) -> Vec3 {
-        let code = self.grid.program(self.grid.at(p));
-        let mut n = Vec3::ZERO;
-        for e in [Vec3::new(1., -1., -1.), Vec3::new(-1., -1., 1.), Vec3::new(-1., 1., -1.), Vec3::new(1., 1., 1.)] {
-            n += e * self.field.dist(code, p + e * h);
-        }
-        n.try_normalize().unwrap_or(Vec3::Y)
+        self.field.normal(self.grid.program(self.grid.at(p)), p, h)
     }
 
     /// How far a bundle of rays around `d` surely meets nothing. `wide` is how far
@@ -1144,6 +1212,93 @@ impl Body {
                 return Some(Hit { t, p });
             }
             t += f.max(eps);
+        }
+        None
+    }
+}
+
+/// What a narrow bundle of rays can meet, cut along its way into pieces with a
+/// short program each. Cheaper than a grid when only a few surfaces are looked for.
+#[derive(Default)]
+pub struct Beam {
+    /// From, to (along the axis), start and length of the program.
+    parts: Vec<(f32, f32, u32, u32)>,
+    code: Vec<u32>,
+}
+
+impl Beam {
+    /// `wide` is how far from the axis `d` the bundle reaches at distance 1.
+    pub fn new(f: &Field, code: &[u32], o: Vec3, d: Vec3, wide: f32) -> Beam {
+        let mut out = Beam::default();
+        if let Some(b) = f.bounds {
+            let (c, r) = (b.center(), b.size().length() * 0.5);
+            let mid = (c - o).dot(d);
+            out.cut(f, code, o, d, wide, (mid - r).max(0.0), mid + r);
+        }
+        out
+    }
+
+    /// The same for a narrower bundle inside this one.
+    pub fn narrow(&self, f: &Field, o: Vec3, d: Vec3, wide: f32) -> Beam {
+        let mut out = Beam::default();
+        for &(a, b, start, len) in &self.parts {
+            out.cut(f, &self.code[start as usize..(start + len) as usize], o, d, wide, a, b);
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cut(&mut self, f: &Field, code: &[u32], o: Vec3, d: Vec3, wide: f32, a: f32, b: f32) {
+        if b <= a {
+            return;
+        }
+        let (half, side) = ((b - a) * 0.5, wide * b);
+        let start = self.code.len();
+        let (lo, hi) = f.prune(code, o + d * ((a + b) * 0.5), half.hypot(side) * 1.001, &mut self.code);
+        if lo > 0.0 {
+            self.code.truncate(start);
+            return;
+        }
+        let len = self.code.len() - start;
+        if len <= 3 || half <= side * 1.5 || hi < 0.0 {
+            self.parts.push((a, b, start as u32, len as u32));
+            return;
+        }
+        let here = self.code.split_off(start);
+        self.cut(f, &here, o, d, wide, a, a + half);
+        self.cut(f, &here, o, d, wide, a + half, b);
+    }
+
+    /// How long all its programs are.
+    pub fn len(&self) -> usize {
+        self.code.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+
+    /// First surface along a ray of the bundle, and the program that knows it.
+    /// `lean` is how much longer the way along the ray is than along the axis,
+    /// `cone` how wide a dot is at distance 1.
+    pub fn trace(&self, f: &Field, o: Vec3, d: Vec3, lean: f32, end: f32, cone: f32) -> Option<(Hit, &[u32])> {
+        let mut t = 0.0f32;
+        for &(a, b, start, len) in &self.parts {
+            let code = &self.code[start as usize..(start + len) as usize];
+            t = t.max(a * lean);
+            let stop = (b * lean).min(end);
+            for _ in 0..200 {
+                if t >= stop {
+                    break;
+                }
+                let p = o + d * t;
+                let far = f.dist(code, p);
+                let eps = cone * t * 0.5;
+                if far < eps {
+                    return Some((Hit { t, p }, code));
+                }
+                t += far.max(eps);
+            }
         }
         None
     }
