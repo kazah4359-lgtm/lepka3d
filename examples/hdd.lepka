@@ -1,0 +1,137 @@
+// Жёсткий диск. Зеркальная пластина вместо лица, ось вместо носа, рычаг с головкой чешет щёку.
+// A hard disk: a mirror platter for a face, the spindle for a nose, the arm scratches his cheek.
+//
+// Он идёт вдоль серверных стоек. Ступни задают шаг, а колени движок сгибает сам.
+
+length(4)
+camera((2.4, 2.0, 9.4), look=(0.1, 1.62, 0), lens=51)
+sky(#56616f, #14181f)
+sun((3, 4, 5), #fff1dc, 1.9, soft=0.15)
+lamp((-2.6, 3, 1.6), #5aa9ff, 4)
+ground(#262b33, rough=0.5)
+
+knob stride = 0.42 from 0.2 to 0.7 "Длина шага"
+knob rpm = 6 from 1 to 12 "Обороты"
+
+let steps = 4                       // шагов каждой ногой за ролик
+let blink = max(pulse(after(0.9), 0.08, 0.12), pulse(after(2.9), 0.08, 0.12))
+
+let steel = mat(#b9c1cb, rough=0.38, metal=0.35)
+let dark = mat(#23272e, rough=0.45)
+let mirror_ = mat(#dfe7f2, rough=0.12, metal=0.35)
+let board = mat(#1d6b45, rough=0.45)
+let glove = mat(#f3f5f8, rough=0.5)
+
+// ступня: половину шага едет по полу назад, половину летит вперёд
+let phase(shift) = frac(loop * steps + shift)
+let foot_z(p) = when(p < 0.5, stride * (1 - 4 * p), stride * (4 * p - 3))
+let foot_y(p) = when(p < 0.5, 0, 0.26 * sin(360 * (p - 0.5)))
+let bob = 0.05 * cos(720 * loop * steps)
+let roll = 4 * sin(360 * loop * steps)
+let hip = (0, 0.95 + bob, 0)
+
+shape leg(side, shift) {
+  let p = phase(shift)
+  let f = (0.42 * side, 0.13 + foot_y(p), foot_z(p))
+  arm(hip + (0.38 * side, 0.1, 0), f + (0, 0.12, -0.04), 0.86, 0.17, 0.14, bend=(0.2 * side, 0, 1)) color dark
+  boot: group at f turn (-70 * foot_y(p), 8 * side, 0) {
+    clay(0.05) color #2f6fd6 rough 0.5 {
+      box(0.36, 0.22, 0.62) at (0, 0, 0.1) round 0.08
+      tube(0.17, 0.2) at (0, 0.1, -0.06) round 0.03
+    }
+    sole: box(0.38, 0.07, 0.66) at (0, -0.095, 0.1) round 0.02 color dark
+  }
+}
+leg_right: leg(1, 0)
+leg_left: leg(-1, 0.5)
+
+disk: group at hip turn (3, 0, roll) {
+  group at (0, 1.12, 0) {
+    // литой корпус с выемкой под пластину
+    case: clay(0.02) color steel {
+      box(1.72, 2.36, 0.46) round 0.08
+      cut tube(0.79, 0.4) turn (90, 0, 0) at (0, 0.3, 0.27) color dark soft 0.02
+      cut slab([(0.72, 0.3), (0.72, -0.88), (0.55, -1.05), (0.16, -1.05), (-0.16, -0.45)], 0.4) at (0, 0, 0.27) color dark soft 0.03
+    }
+    platter: group at (0, 0.3, 0.17) color mirror_ {
+      tube(0.755, 0.05) turn (90, 0, 0)
+      // блики на зеркале стоят на месте, пока пластина крутится
+      for i in 0..4 {
+        paint slab([(0, 0), (-0.17, 1), (0.17, 1)], 0.2) turn (0, 0, 38 + 90 * i + 4 * sin(360 * loop * 2)) color pick([#ffffff, #8ea2c0], i) soft 0.12
+      }
+      for i in 0..3 { paint ring(0.32 + 0.14 * i, 0.006) turn (90, 0, 0) at (0, 0, 0.025) color #a9b6c8 soft 0.01 }
+    }
+    edge: ring(0.755, 0.012) turn (90, 0, 0) at (0, 0.3, 0.19) color mat(#9aa3ae, rough=0.2)
+    // ось с винтами вместо носа
+    nose: group at (0, 0.3, 0.24) turn (0, 0, -360 * loop * int(rpm)) {
+      tube(0.2, 0.12) turn (90, 0, 0) round 0.02 color steel
+      for i in 0..6 { tube(0.027, 0.04) turn (90, 0, 0) at (0.13 * sin(60 * i), 0.13 * cos(60 * i), 0.06) color dark }
+      tube(0.06, 0.05) turn (90, 0, 0) at (0, 0, 0.06) color dark
+    }
+    // рычаг с головкой
+    actuator: group at (0.5, -0.72, 0.24) turn (0, 0, 8 * abs(sin(360 * loop * 4)) * smooth(0.3, 0.4, loop) * (1 - smooth(0.7, 0.8, loop)) - 6) {
+      tube(0.17, 0.14) turn (90, 0, 0) color steel
+      tube(0.07, 0.17) turn (90, 0, 0) color dark
+      slab([(-0.13, 0.05), (0.13, 0.05), (0.035, 0.85), (-0.035, 0.85)], 0.05) at (0, 0, 0.03) color steel
+      cut slab([(-0.05, 0.2), (0.05, 0.2), (0, 0.6)], 0.3) color dark
+      box(0.09, 0.07, 0.06) at (0, 0.88, 0.02) color dark
+    }
+    magnet: slab([(0.7, -0.74), (0.7, -0.88), (0.54, -1.03), (0.26, -1.03), (0.22, -0.93), (0.45, -0.93)], 0.12) at (0, 0, 0.18) color mat(#7d8691, rough=0.3, metal=0.4)
+    // винты по углам
+    for i in 0..2 {
+      screw: group at (0.75, 1.07 - 2.14 * i, 0.235) mirror x color dark { tube(0.05, 0.03) turn (90, 0, 0) }
+    }
+    // лицо
+    eye: ball(0.17) at (0.36, 0.56, 0.24) size (1, 1 - 0.9 * blink, 1) mirror x color #ffffff rough 0.15
+    pupil: ball(0.092) at (0.35, 0.56, 0.36) size (1, 1 - 0.9 * blink, 1) mirror x color #1a1d23 rough 0.1
+    glint: ball(0.025) at (0.375, 0.59, 0.435) mirror x color #fff glow 0.6 show 0.5 - blink
+    brow: rope([(0.15, 0.8, 0.3), (0.34, 0.86, 0.34), (0.57, 0.74, 0.3)], 0.055, 0.04) mirror x color dark
+    moustache: clay(0.04) color dark {
+      rope([(0.02, 0.04, 0.3), (0.16, 0.02, 0.32), (0.29, -0.06, 0.3), (0.38, 0.03, 0.28)], 0.075, 0.022) mirror x
+    }
+    // плата сзади и разъёмы снизу
+    pcb: box(1.5, 1.7, 0.05) at (0, -0.2, -0.25) color board
+    for i in 0..3 { box(0.34, 0.34, 0.06) at (-0.4 + 0.45 * i, 0.1 - 0.35 * (i % 2), -0.29) round 0.02 color dark }
+    sata: group at (0, -1.2, 0) {
+      box(0.52, 0.14, 0.2) at (-0.08, 0, 0) color dark
+      box(0.24, 0.14, 0.2) at (0.34, 0, 0) color dark
+    }
+    // руки машут в противоход ногам
+    let swing = sin(360 * loop * steps + 90)
+    shape limb_(side, k) {
+      let from = (0.86 * side, 0.3, 0)
+      let to = (1.12 * side, -0.62 + 0.1 * abs(k), 0.62 * k + 0.12)
+      arm(from, to, 1.12, 0.12, 0.1, bend=(0.5 * side, 0, -1)) color dark
+      clay(0.04) at to color glove {
+        ball(0.155)
+        limb((-0.08 * side, 0.03, 0.08), (-0.14 * side, 0.1, 0.17), 0.05, 0.045)
+      }
+    }
+    hand_right: limb_(1, -swing)
+    hand_left: limb_(-1, swing)
+  }
+}
+
+// серверная: за шаг стойки едут назад на одно место, поэтому ступни не скользят
+let bay = stride * 4
+let gone = loop * steps
+racks: group {
+  for j in 0..12 {
+    let z = (j - 9 - frac(gone)) * bay
+    let who = (j + floor(gone)) % steps
+    for side in -1..2 { if side != 0 {
+      box(1, 3.9, bay * 0.95) at (3.9 * side, 1.95, z) round 0.03 color #1b1f27 rough 0.4
+      for i in 0..9 {
+        box(0.03, 0.3, bay * 0.82) at (3.4 * side, 0.4 + 0.4 * i, z) color #2b313c rough 0.35
+        for k in 0..3 {
+          let id = who * 100 + i * 10 + k + 50 * side
+          let on = sin(360 * (loop * (2 + int(rand(id, 1) * 5)) + rand(id, 2))) > -0.3
+          box(0.02, 0.05, 0.09) at (3.38 * side, 0.4 + 0.4 * i, z + bay * (0.1 + 0.11 * k)) color mat(when(on, pick([#4dff9a, #4dff9a, #57b6ff, #ffb02e], int(rand(id, 3) * 4)), #20352c), glow=1.5 * on)
+        }
+      }
+    } }
+    seam: box(6.8, 0.012, 0.03) at (0, 0, z) color #0f1217
+    lampa: box(1.6, 0.05, 0.16) at (0, 4.3, z) color mat(#dfeaff, glow=1.6)
+  }
+  for i in 0..5 { box(0.03, 0.012, 20) at (-2.7 + 1.35 * i, 0, -4) color #0f1217 }
+}

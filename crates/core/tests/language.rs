@@ -233,6 +233,15 @@ fn examples_are_clean() {
     assert!(n >= 3);
 }
 
+/// The guide's first scene is the blank that `lepka new` hands out: nobody learns a style from it.
+#[test]
+fn guide_shows_the_starter() {
+    let starter = include_str!("../../../examples/starter.lepka").replace('\r', "");
+    let guide = include_str!("../../../docs/LANGUAGE.md").replace('\r', "");
+    let scene = starter[starter.find("camera(").unwrap()..].trim().replace("\"Грудь\"", "\"Chest\"");
+    assert!(guide.contains(&scene), "docs/LANGUAGE.md does not show examples/starter.lepka any more");
+}
+
 /// What swims in a pool is carried by the waves as one piece and comes back.
 #[test]
 fn pieces_swim() {

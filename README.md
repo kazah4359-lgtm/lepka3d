@@ -4,7 +4,7 @@
 
 *[In English below](#in-english)*
 
-![Танцующий пельмень](docs/img/pelmen.png)
+![Видеокарта: вентиляторы вместо глаз, коса из кабеля питания](docs/img/gpu.png)
 
 Геометрия, рендер и язык сцен написаны здесь с нуля, на Rust. Внутри нет Блендера, Open CASCADE или другого готового ядра.
 
@@ -18,8 +18,12 @@
 
 | | |
 |---|---|
-| ![Робот-бариста](docs/img/barista.png) | ![Дракончик](docs/img/walk.png) |
-| Эту сцену свежий агент сделал по одной фразе | Шагает: ступни ведут, колени сгибаются сами |
+| ![Оперативка](docs/img/ram.png) | ![Жёсткий диск](docs/img/hdd.png) |
+| Оперативка жонглирует нулями и единицами | Жёсткий диск шагает: ступни ведут, колени сгибаются сами |
+| ![Робот-бариста](docs/img/barista.png) | ![Пельмень](docs/img/pelmen.png) |
+| Эту сцену свежий агент сделал по одной фразе | Пельмень танцует перед экраном, столбики прыгают в такт |
+
+У каждой сцены свои место, свет и цвета. Это примеры, а не стиль движка: для своей задачи придумывай своё.
 
 ## Запустить у себя
 
@@ -29,7 +33,7 @@
 git clone https://github.com/kazah4359-lgtm/lepka3d
 cd lepka3d
 cargo install --path crates/app
-lepka view examples/pelmen.lepka
+lepka view examples/gpu.lepka
 ```
 
 Своя сцена:
@@ -54,14 +58,14 @@ lepka view кот.lepka
 
 ## Где проверено
 
-Полностью на Linux: команды, окно и рисование на программной видеокарте. На Windows и macOS код собирается и проходит проверки на GitHub, но окно там руками ещё никто не открывал. На настоящей видеокарте скорость пока не измеряли.
+На Windows с RTX 4090: команды, окно и ролики на видеокарте. На Linux: всё то же, но видеокарту там заменяла программа. На macOS код собирается и проходит проверки на GitHub, но окно руками ещё никто не открывал.
 
 ## Чего пока не умеет
 
 Это первая версия, и до Блендера ей далеко:
 
-- нет прозрачности: стекла, дыма, воды;
-- нет текстур из картинок, есть цвета, материалы и раскраска формой;
+- стекло и вода есть, но свет в них преломляется приблизительно;
+- картинки кладутся в сцену плоскими, на кривое тело их не натянуть;
 - нельзя открыть чужую модель: только то, что написано на языке сцен;
 - нет физики ткани, волос и жидкости;
 - сетка выгружается одним кадром, без анимации и без развёртки;
@@ -89,11 +93,11 @@ Bodies are clay (implicit surfaces), computed anew for every frame, so character
 
 ```
 cargo install --path crates/app
-lepka view examples/pelmen.lepka
+lepka view examples/gpu.lepka
 lepka guide
 ```
 
-Messages follow the system language; `LEPKA_LANG=en` forces English. It is an early version: no transparency, image textures, model import or cloth yet. See [docs/DESIGN.md](docs/DESIGN.md) and [AGENTS.md](AGENTS.md).
+Messages follow the system language; `LEPKA_LANG=en` forces English. It is an early version: no images on curved surfaces, model import or cloth yet. See [docs/DESIGN.md](docs/DESIGN.md) and [AGENTS.md](AGENTS.md).
 
 For exact parts to print, see [Lepka CAD](https://github.com/kazah4359-lgtm/lepka-cad), which also [runs in the browser](https://kazah4359-lgtm.github.io/lepka-cad/).
 
