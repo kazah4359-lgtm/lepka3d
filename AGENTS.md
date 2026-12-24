@@ -15,6 +15,10 @@ animation come first; parts for printing come later.
 2. **Tests pass before you push**: the commands below, with no warnings. Do not
    switch off, loosen or delete a test to get there. A bug fix comes with a test
    that fails without it.
+3. **Examples get imitated.** Agents took the meadow and the confetti of the first
+   scenes for the style of the engine. So every example has a place, light and colours of
+   its own, none looks made for small children, and `starter.lepka`, which `lepka new`
+   hands out, stays a blank figure in a blank studio.
 4. Look at the pictures you change. Numbers do not show an ugly face.
 5. No ready-made modelling kernel or renderer (Open CASCADE, Blender code,
    fidget, truck). Ordinary crates are fine: windows, maths, file formats.
@@ -30,8 +34,8 @@ animation come first; parts for printing come later.
 ```
 cargo test --release                         # about a minute after the first build
 cargo build --release                        # target/release/lepka
-target/release/lepka look examples/walk.lepka -o out/look.png
-target/release/lepka view examples/walk.lepka
+target/release/lepka look examples/hdd.lepka -o out/look.png
+target/release/lepka view examples/hdd.lepka
 target/release/lepka movie examples/ad/soup.lepka -o out/soup.mp4 --part 0.6-1.4
 cargo run --release --example speed -- examples/barista.lepka     # where a frame's time goes
 target/release/lepka bench                                        # processor and card, whole clip
@@ -103,14 +107,15 @@ examples               scenes; a test keeps them free of remarks (not `kit`, tho
 
 ## Known limits and bugs
 
-- Real cards: tried twice on an RTX 4090 under Windows (Vulkan, a 32-thread processor),
-  the last time at 7693eb1. All tests passed. `lepka bench`: `pelmen` at 1920x1080
-  0.044 s a frame (processor 0.33), the older `ad/soup` at 480x1200 0.026 s; as a clip
-  of 10 s at 480x1520 5.8 s. That ad had gained next to nothing from a shader that was
-  1.6 times lighter, and twelve cores were busy: most likely the card waited for the
-  processor's grids. Since then those take a sixth of the time here; not measured there yet.
-  `lepka bench ad.lepka` now says who waits for whom. macOS, Linux with a real card and
-  weaker cards have not been tried.
+- Real cards: tried three times on an RTX 4090 under Windows (Vulkan, a 32-thread
+  processor), the last time at 7e08ade (a comment to pull request 6). All tests passed.
+  `ad/soup` as a clip at 480x1520: 3.9 s, it was 5.5 before the grids got cheaper. A scene
+  of two characters at a table, a frame: 0.51 s at 1920x1080 with motion blur; at 3840x2160
+  0.86 s with `--sharp`, about 1.7 with blur. There the card is busy with the clay and the
+  processor hardly waits, so a long 4K film takes hours. `lepka bench` at 7693eb1: `pelmen`
+  at 1920x1080 0.044 s a frame (processor 0.33), when it still danced under confetti
+  and not before a screen of 576 cards. macOS, Linux with a real card and weaker cards
+  have not been tried.
 - The window was used on that computer: about 65 frames a second at 1280x800, and "say what
   to do" works with the real Claude Code. Not tried: scaling above 100 %, touchpads.
 - For flat ads with thousands of things the processor's time goes into reading the
@@ -118,8 +123,8 @@ examples               scenes; a test keeps them free of remarks (not `kit`, tho
   looked up by comparing text each time.
 - `ripple` bends everything over its circle, also what flies above it: keep it below
   0.5 while something does.
-- Clips on four cores without a card: `pelmen` at 960x540, 120 frames, 66 s with
-  motion blur, 45 s with `--sharp`. A heavy ad frame at 480x1520 takes about 2 s.
+- Clips on four cores without a card: `pelmen` at 960x540 takes 0.53 s a frame with
+  motion blur, 0.35 s with `--sharp`. A heavy ad frame at 480x1520 takes about 2 s.
 - Mesa's software driver (25.2) crashes in shader loops that no dot of a group
   enters. The first lines of `dot_` in `field.wgsl` are there for that.
 - The language was tested with a real agent that only had the skill and the program
@@ -168,8 +173,7 @@ Take one, top ones first. Each is done when its check passes.
    shoes, eyes that blink, a mouth for talking, a two-legged walk. Check: a
    character of twenty lines built from them, with a clean report.
 9. **Do feet slide?** The report notices a part that touches the ground and
-   moves along it. Check: silent for `walk`, speaks when `stride` in the ground's
-   motion is changed.
+   moves along it. Check: silent for `hdd`, speaks when `bay` is changed.
 10. **Lighter meshes.** `lepka mesh --tris 20000` by merging edges where the
    surface is flat. Check: the mesh stays closed, the volume changes by less
    than one percent.

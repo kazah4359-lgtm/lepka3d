@@ -1,0 +1,144 @@
+// Оперативка. Тонкая зелёная планка: чипы в ряд, золотой гребень контактов, подсветка вместо волос.
+// A stick of memory: chips in a row, a golden comb of contacts, light for hair.
+
+length(4)
+camera((sin(360 * loop) * 0.5 + 0.9, 2.6, 12.6), look=(0.05, 2.62, 0), lens=48)
+sky(#1c2436, #0b0f18)
+sun((3, 4, 4), #fff4de, 1.7, soft=0.2)
+lamp((-3, 3.6, -1.2), #4aa8ff, 5)
+lamp((3.4, 1.4, -1.2), #ffb03a, 5)
+ground(#141a26, rough=0.4)
+
+knob mood = 1 from 0 to 1.6 "Задор"
+knob high = 1 from 0.5 to 1.6 "Высота жонглирования"
+
+let sway = sin(360 * loop * 2) * mood
+let blink = max(pulse(after(0.7), 0.06, 0.09), pulse(after(2.6), 0.06, 0.09))
+
+let board = mat(#1f8a55, rough=0.4)
+let chip = mat(#15171c, rough=0.35)
+let gold = mat(#ffbe3d, rough=0.28, glow=0.25)
+let lips = mat(#ff5a4d, rough=0.2)
+let led = mat(#8dfff0, glow=2.2)
+let skin = mat(#e8fff4, rough=0.4)
+
+let hip = (0.12 * sway, 0.86, 0)
+
+stick: group at hip turn (0, 5 * sway, 3 - 5 * sway) {
+  group at (0, 1.5, 0) {
+    pcb: clay(0.01) color board {
+      box(0.96, 3.0, 0.07) round 0.02
+      cut notch: tube(0.09, 0.4) turn (90, 0, 0) at (0.0, 1.5, 0) color board
+      cut key: box(0.3, 0.09, 0.3) at (-0.48, -0.22, 0) round 0.03 color board
+    }
+    // золотой гребень вдоль края
+    comb: group color gold {
+      for i in 0..46 {
+        let y = -1.42 + 0.0628 * i
+        if abs(y + 0.22) > 0.07 { box(0.2, 0.044, 0.09) at (-0.375, y, 0) }
+      }
+    }
+    // чипы с маркировкой
+    chips: group {
+      for i in 0..5 {
+        let y = -1.2 + 0.4 * i
+        box(0.52, 0.32, 0.09) at (0.08, y, 0.06) round 0.012 color chip
+        limb((-0.08, y + 0.06, 0.106), (0.2, y + 0.06, 0.106), 0.008) color #8b939c
+        limb((-0.08, y, 0.106), (0.1, y, 0.106), 0.008) color #8b939c
+        ball(0.016) at (0.28, y - 0.11, 0.104) color #8b939c
+        box(0.05, 0.03, 0.04) at (0.4, y + 0.08, 0.05) color #c9a36a
+        box(0.05, 0.03, 0.04) at (0.4, y - 0.02, 0.05) color #d8dde2
+      }
+    }
+    // лицо: верхний чип это очки с горящими глазами
+    face: group at (0.05, 1.03, 0.08) {
+      visor: box(0.84, 0.42, 0.12) round 0.04 color mat(#101218, rough=0.12)
+      eye: egg(0.085, 0.12 * (1 - 0.9 * blink), 0.03) at (0.2, 0, 0.06) mirror x color led
+      lash: group at (0.2, 0.0, 0.065) mirror x color led {
+        for i in 0..3 { limb((0.05 + 0.02 * i, 0.105 - 0.03 * i, 0), (0.09 + 0.05 * i, 0.17 - 0.045 * i, 0.01), 0.013, 0.007) }
+      }
+    }
+    mouth: clay(0.02) at (0.05, 0.64, 0.06) color lips {
+      rope([(-0.11, 0.035, -0.02), (0, -0.03, 0.01), (0.11, 0.035, -0.02)], 0.024, 0.024)
+      rope([(-0.11, 0.035, -0.02), (-0.04, 0.03, 0.005), (0, 0.015, 0.008), (0.04, 0.03, 0.005), (0.11, 0.035, -0.02)], 0.018, 0.018)
+    }
+    // подсветка вдоль другого края стекает волосами
+    hair: group {
+      crown: rope([(-0.47, 1.5, 0), (-0.25, 1.6, 0.02), (0.2, 1.6, 0.02), (0.54, 1.5, 0.02)], 0.055, 0.085) color mat(#7dffd8, glow=0.9)
+      locks: clay(0.05) color mat(#6dffe0, glow=0.8) {
+        for k in 0..4 {
+          let p(q) = (0.5 + 0.075 * k + (0.08 + 0.06 * k) * sin(150 * q) + 0.42 * q ^ 3 + 0.12 * q * sin(360 * (q * 0.9 - loop * 2 + 0.05 * k)) * mood, 1.5 - (2.1 + 0.1 * k) * q, 0.05 * (k % 2))
+          rope([p(0), p(0.15), p(0.3), p(0.45), p(0.6), p(0.75), p(0.88), p(1)], 0.075, 0.03)
+        }
+        // цвет течёт по волосам сверху вниз и обратно
+        let flow = 0.18 * sin(360 * loop)
+        paint box(3, 3, 3) at (1, -0.75 + flow, 0) color mat(#5aa8ff, glow=0.8) soft 0.5
+        paint box(3, 3, 3) at (1, -1.2 + flow, 0) color mat(#a86bff, glow=0.8) soft 0.4
+        paint box(3, 3, 3) at (1, -1.6 + flow, 0) color mat(#ff5fc8, glow=0.8) soft 0.4
+      }
+    }
+  }
+}
+
+// руки жонглируют нулями и единицами
+let y0 = 2.75
+let toss = loop * 4
+// ладонь ловит снаружи, несёт внутрь и бросает; пока цифра летит, возвращается за следующей
+let palm(w) = when(w < 0.45, (mix(1.2, 0.72, smooth(0, 0.45, w)), y0 - 0.16 * sin(400 * w), 0.8), (mix(0.72, 1.2, smooth(0.45, 1, w)), y0, 0.8))
+let hr = palm(frac(3 * toss - 0.55))
+let hl = palm(frac(3 * toss - 0.05)) * (-1, 1, 1)
+let sh(side) = hip + (0.5 * side + 0.02 * sway, 1.86, 0.02)
+arm_right: arm(sh(1), hr, 1.35, 0.055, 0.05, bend=(0.7, -1, 0)) color skin
+arm_left: arm(sh(-1), hl, 1.35, 0.055, 0.05, bend=(-0.7, -1, 0)) color skin
+shape hand(side) {
+  clay(0.03) color skin {
+    egg(0.12, 0.05, 0.12)
+    limb((0.05 * side, 0, 0.05), (0.11 * side, 0.1, 0.09), 0.034, 0.028)
+    limb((-0.02 * side, 0, 0.08), (-0.02 * side, 0.1, 0.13), 0.034, 0.028)
+    limb((-0.07 * side, 0, 0.03), (-0.14 * side, 0.1, 0.03), 0.034, 0.028)
+  }
+}
+hand_right: hand(1) at hr
+hand_left: hand(-1) at hl
+bits: group {
+  for i in 0..3 {
+    let u = frac(toss + i / 3)
+    let right = when(u < 0.5, -1, 1)          // к какой руке летит
+    let q = frac(u * 2) / 0.7
+    let fly = (mix(-0.72, 1.2, q) * right, y0 + 7 * high * q * (1 - q), 0.8)
+    let held = palm(clamp((q * 0.7 - 0.7) * 1.5, 0, 0.45)) * (right, 1, 1)
+    group at when(q < 1, fly, held) + (0, 0.24, 0) turn (0, 0, -30 * right * sin(360 * min(q, 1))) {
+      word(pick(["1", "0", "1"], i), 0.36, 0.05) at (0, -0.18, 0) color mat(pick([#ffd24a, #6dfcff, #ff7ab8], i), rough=0.3, glow=1.1)
+    }
+  }
+}
+
+let step_ = max(0, sin(720 * loop * 2)) * 0.1 * mood
+leg_right: arm(hip + (0.24, 0.02, 0), (0.3, 0.2 + step_, 0.06), 0.72, 0.06, 0.05, bend=(0.5, 0, 1)) color skin
+leg_left: arm(hip + (-0.24, 0.02, 0), (-0.3, 0.2, 0.06), 0.72, 0.06, 0.05, bend=(-0.5, 0, 1)) color skin
+shape shoe() {
+  clay(0.03) color #ff5a4d rough 0.25 {
+    ball(0.075) at (0, 0.02, 0)
+    egg(0.09, 0.06, 0.2) at (0, -0.08, 0.12)
+  }
+  heel: limb((0, -0.04, -0.05), (0, -0.17, -0.08), 0.03, 0.018) color #ff5a4d
+}
+shoe_right: shoe() at (0.3, 0.18 + step_, 0.06) turn (0, 16, 0)
+shoe_left: shoe() at (-0.3, 0.18, 0.06) turn (0, -16, 0)
+
+// материнская плата: по дорожкам бегут данные
+back: group at (0, 0, -3) {
+  plate: box(16, 8.6, 0.1) at (0, 4.3, -0.1) color mat(#141b2a, rough=0.8)
+  for i in 0..30 {
+    let x = (i - 14.5) * 0.42
+    let y1 = 1.2 + 3.4 * rand(i, 1)
+    let d = 0.55 * sign(x)
+    let c = when(i % 4 == 0, #8a6a3a, #2a3854)
+    limb((x, 0.03, 0), (x, y1, 0), 0.03) color c
+    limb((x, y1, 0), (x + d, y1 + 0.55, 0), 0.03) color c
+    limb((x + d, y1 + 0.55, 0), (x + d, 8.5, 0), 0.03) color c
+    let q = frac(loop * (1 + int(rand(i, 2) * 2)) + rand(i, 3)) * 8
+    let at_ = when(q < y1, x, when(q > y1 + 0.55, x + d, x + d * (q - y1) / 0.55))
+    if i % 2 == 0 { limb((at_, q, 0.03), (at_, q - 0.01, 0.03), 0.05) color mat(when(i % 4 == 0, #ffd24a, #6dffd6), glow=1.4) }
+  }
+}

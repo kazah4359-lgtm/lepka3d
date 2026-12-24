@@ -11,20 +11,30 @@ or `#ff8800`. Think of one unit as a metre: a character is 2 or 3 tall.
 ## A small scene
 
 ```
-camera((2.2, 2.4, 6.5), look=(0, 1.1, 0), lens=50)
+camera((2.7, 2.1, 9), look=(0, 1.38, 0), lens=50)
+sky(#4b4f57, #23252a)
+sun((3, 4, 4), #ffffff, 1.6, soft=0.2)
+ground(#33363c)
 length(3)
 
-knob belly = 1 from 0.7 to 1.4 "Belly"
-let skin = mat(#7cc6a4, rough=0.6)
+knob chest = 1 from 0.7 to 1.4 "Chest"
+
+let clay_ = mat(#b9bdc4, rough=0.7)
 let hop = bounce(loop * 3)
 
-hero: clay(0.2) at (0, 0.2 + hop * 0.4, 0) color skin {
-  body: egg(0.75 * belly, 0.85, 0.7 * belly) at (0, 1, 0)
-  arm: arm((0.6, 1.3, 0), (1.15, 1.1 + hop * 0.6, 0.35), 0.9, 0.14, 0.12, bend=(0, -1, 0)) mirror x
-  paint egg(0.45, 0.5, 0.4) at (0, 0.95, 0.5 * belly) color #fff4d6 soft 0.06
+hero: clay(0.1) at (0, hop * 0.3, 0) color clay_ {
+  chest: egg(0.38 * chest, 0.48, 0.27 * chest) at (0, 1.5, 0)
+  hips: egg(0.29, 0.26, 0.24) at (0, 0.98, 0)
+  head: egg(0.27, 0.34, 0.29) at (0, 2.25, 0)
+  arm: arm((0.38, 1.75, 0), (0.85, 1.1 + hop * 0.7, 0.3), 0.98, 0.1, 0.085, bend=(0.4, -1, -0.4)) mirror x
+  leg: arm((0.18, 0.9, 0), (0.24, 0.1 - hop * 0.05, 0.03), 0.86, 0.13, 0.1, bend=(0.1, 0, 1)) mirror x
+  paint front: box(0.03, 0.9, 1) at (0, 2.3, 0.5) color #ff5a2a soft 0.01
 }
-eyes: ball(0.1) at (0.24, 1.55 + hop * 0.4, 0.55 * belly) mirror x color #20242c rough 0.15
 ```
+
+The figure and the studio are blanks. This guide and the scenes in `examples` show how to
+write, not how a scene should look: invent the hero, the place, the light and the colours
+for the task at hand.
 
 ## A shape
 

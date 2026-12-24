@@ -3,10 +3,11 @@
 
 length(4)
 camera((sin(360 * loop) * 1.2, 2.3, 10.4), look=(0, 2.15, 0), lens=44)
-sky(#3fb8b0, #a8e6d5)
-sun((-3, 5, 5), #fff0dc, 1.7, soft=0.12)
-lamp((3.5, 3, 3), #ffb347, 5)
-ground(#49b9ac)
+sky(#2a2c33, #0d0e11)
+sun((-3, 5, 5), #fff0dc, 1.6, soft=0.12)
+lamp((3.4, 3, -0.6), #ff5a2a, 7)
+lamp((-3.4, 3, -0.6), #ff9a2a, 5)
+ground(#17181c, rough=0.4)
 
 knob energy = 1 from 0 to 1.6 "Задор"
 knob plump = 1 from 0.8 to 1.3 "Пухлость"
@@ -53,7 +54,7 @@ pelmen: clay(0.1) color dough {
 
 // буквы подпрыгивают по очереди
 let hop(i) = bounce(beat / 2 - i * 0.12) * 0.35 * energy
-title: group at (0, 0, -2.2) color #fff4e2 {
+title: group at (0, 0, -2.2) color mat(#fff1e0, glow=0.7) {
   word("Л", 1.5) at (-3.5, 1.5 + hop(0), 0)
   word("Е", 1.5) at (-1.9, 2.6 + hop(1), 0)
   word("П", 1.5) at (0, 3.0 + hop(2), 0)
@@ -61,14 +62,14 @@ title: group at (0, 0, -2.2) color #fff4e2 {
   word("А", 1.5) at (3.5, 1.5 + hop(4), 0)
 }
 
-// конфетти: каждый листок падает целое число раз за ролик
-confetti: group {
-  for i in 0..110 {
-    let fall = frac(rand(i, 1) + loop * (1 + int(rand(i, 2) * 2)))
-    let spin = 360 * (rand(i, 3) + loop * (2 + int(rand(i, 4) * 4)))
-    box(0.1, 0.16, 0.014)
-      at (rand(i, 5) * 9 - 4.5 + 0.25 * sin(spin), 5.4 * (1 - fall) + 0.08, rand(i, 6) * 4.5 - 2.5)
-      turn (spin, rand(i, 7) * 360, spin * 0.5)
-      color hsv(rand(i, 8) * 360, 0.72, 1)
+// экран за сценой: столбики громкости, каждый прыгает со своей силой
+screen_: group at (0, 0, -3.6) {
+  for i in 0..32 {
+    let loud = 0.25 + 0.75 * abs(sin(180 * (beat + 0.09 * abs(i - 15.5)))) * (0.4 + 0.6 * rand(i, 1))
+    for j in 0..18 {
+      let on = smooth(0, 0.08, loud * energy - j / 18)
+      card(0.3, 0.22) at ((i - 15.5) * 0.36, 0.25 + j * 0.31, 0) round 0.03
+        color mix(#1d1e23, mix(#ff3a1f, #ffc04a, j / 17), on * 0.8)
+    }
   }
 }
